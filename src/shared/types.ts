@@ -23,7 +23,7 @@ export const MODEL_CONFIGS: Record<ModelId, ModelConfig> = {
     dtype: 'q4',
     label: 'Whisper Small',
     badge: '⚡',
-    desc: '~130 MB · fast',
+    desc: '~130 MB · fast · recommended',
   },
   'onnx-community/whisper-large-v3-turbo': {
     dtype: 'q4',

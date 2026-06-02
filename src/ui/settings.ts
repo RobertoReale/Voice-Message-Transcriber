@@ -43,11 +43,16 @@ export interface SettingsArea {
   onModelLoadFailed(modelId: string): void;
 }
 
+export interface SettingsCallbacks {
+  onExport: () => void;
+  onClearCache: () => void;
+}
+
 /**
  * Create the settings panel with model selector, language selector,
  * and a download button. Self-contained — manages its own state.
  */
-export function createSettings(): SettingsArea {
+export function createSettings(callbacks: SettingsCallbacks): SettingsArea {
   const container = document.createElement('div');
   container.className = 'wa-tr-settings';
   container.hidden = true;
@@ -147,9 +152,16 @@ export function createSettings(): SettingsArea {
     btn.append(badgeSpan, ' ', nameStrong, descSpan);
 
     btn.addEventListener('click', () => {
+      const switching = id !== currentModelId;
       void chrome.storage.local.set({ [STORAGE_KEYS.selectedModel]: id });
       setActiveModel(id);
-      settingsNote.hidden = false;
+      if (switching) settingsNote.hidden = false;
+      if (!downloadedModelIds.has(id) && !sessionReadyModelIds.has(id) && !isDownloading) {
+        isDownloading = true;
+        downloadBtn.disabled = true;
+        downloadBtn.textContent = S.downloadingModel(0);
+        void chrome.runtime.sendMessage({ type: 'PRELOAD_MODEL' }).catch(() => {});
+      }
     });
 
     modelBtns.push({ btn, id });
@@ -182,6 +194,26 @@ export function createSettings(): SettingsArea {
   const downloadProgress = document.createElement('div');
   downloadProgress.className = 'wa-tr-download-progress';
   downloadProgress.hidden = true;
+
+  // ── Export button ────────────────────────────────────────────────
+  const settingsExportBtn = document.createElement('button');
+  settingsExportBtn.className = 'wa-tr-delete-model-btn';
+  settingsExportBtn.textContent = S.labelExport;
+  settingsExportBtn.title = S.tipExport;
+  settingsExportBtn.style.marginTop = '8px';
+  settingsExportBtn.addEventListener('click', () => callbacks.onExport());
+
+  // ── Clear cache button ───────────────────────────────────────────
+  const settingsClearCacheBtn = document.createElement('button');
+  settingsClearCacheBtn.className = 'wa-tr-delete-model-btn';
+  settingsClearCacheBtn.textContent = S.labelClearCache;
+  settingsClearCacheBtn.title = S.tipClearCache;
+  settingsClearCacheBtn.addEventListener('click', () => {
+    callbacks.onClearCache();
+    const orig = settingsClearCacheBtn.textContent!;
+    settingsClearCacheBtn.textContent = '✓ Cleared!';
+    setTimeout(() => { settingsClearCacheBtn.textContent = orig; }, 1800);
+  });
 
   // ── Language label ───────────────────────────────────────────────
   const langLabel = document.createElement('div');
@@ -260,15 +292,17 @@ export function createSettings(): SettingsArea {
   // ── Assemble ─────────────────────────────────────────────────────
   container.append(
     langPromptBanner,
-    modelLabel,
+    langLabel,          // language first — required field
+    langSelect,
+    modelLabel,         // model second — optional to change
     modelRow,
     settingsNote,
-    langLabel,
-    langSelect,
-    togglesContainer,
     downloadBtn,
     deleteBtn,
     downloadProgress,
+    togglesContainer,   // optional tweaks
+    settingsExportBtn,  // secondary actions
+    settingsClearCacheBtn,
   );
 
   return {

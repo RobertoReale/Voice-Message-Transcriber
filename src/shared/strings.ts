@@ -8,31 +8,33 @@ export const S = {
 
   // Empty state
   emptyTitle: 'No transcriptions yet',
-  emptyHint: 'Play a voice message',
-  emptyHint2: 'to see it transcribed here',
+  emptyHint: 'Keep this panel open and play',
+  emptyHint2: 'any voice message to transcribe it',
 
   // Header button tooltips
-  tipPause: 'Pause auto-transcription',
-  tipResume: 'Resume auto-transcription',
-  tipExport: 'Export transcriptions to file',
+  tipPause: 'Pause — keep panel open but stop transcribing',
+  tipResume: 'Resume transcribing new messages',
   tipCopyAll: 'Copy all transcriptions',
-  tipClearList: 'Clear visible transcriptions (cache is preserved)',
-  tipClearCache: 'Clear cache — allows re-transcribing the same audio',
-  tipSettings: 'Model settings',
+  tipClearList: 'Remove visible transcriptions from the list',
+  tipSettings: 'Settings',
   tipClose: 'Hide panel (reopen from extension icon)',
-  tipStop: 'Stop transcription',
+  tipStop: 'Stop current transcription',
+  tipSilentOff: 'Silent Mode: OFF — click to mute audio while transcribing',
+  tipSilentOn: 'Silent Mode: ON — audio muted while transcribing (click to unmute)',
 
   // Settings
   labelModel: 'WHISPER MODEL',
   labelLanguage: 'TRANSCRIPTION LANGUAGE',
   labelTimestamps: 'Show timestamps in transcription',
-  labelSilentMode: 'Silent Mode (mute audio while transcribing)',
   settingsNote: 'ℹ The new model will be used from the next transcription',
   downloadModel: '⬇ Download / load selected model',
   modelDownloaded: '✓ Model ready',
-  autoDetect: '🌐 Auto (detect language)',
   promptSelectLanguage: 'Please select a language to enable transcriptions.',
   selectLanguagePlaceholder: 'Select a language...',
+  labelExport: '💾 Export transcriptions (.txt)',
+  tipExport: 'Download all transcriptions as a text file',
+  labelClearCache: '↺ Clear memory (re-transcribe same messages)',
+  tipClearCache: 'Clears processed-audio cache — does not delete downloaded AI models',
 
   // Content-script status messages
   decodingAudio: 'Decoding audio...',

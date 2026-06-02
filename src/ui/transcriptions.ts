@@ -45,9 +45,6 @@ export function createContentArea(): HTMLElement {
  * @param container — the panel root element (not the content div).
  */
 export function addTranscription(container: HTMLElement, text: string): void {
-  // Auto-show the panel so the user actually sees the transcription.
-  if (container.style.display === 'none') container.style.display = '';
-
   const content = getContent(container);
   const emptyEl = content.querySelector<HTMLElement>('#wa-tr-empty');
   if (emptyEl) emptyEl.style.display = 'none';
@@ -124,8 +121,6 @@ export function showStatusInPanel(container: HTMLElement, msg: string): void {
 }
 
 export function addPendingEntry(container: HTMLElement, hash: string, text: string): void {
-  if (container.style.display === 'none') container.style.display = '';
-
   const content = getContent(container);
   const emptyEl = content.querySelector<HTMLElement>('#wa-tr-empty');
   if (emptyEl) emptyEl.style.display = 'none';

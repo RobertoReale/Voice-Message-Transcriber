@@ -1,6 +1,6 @@
 import { injectStyles } from './styles';
 import { makeDraggable } from './drag';
-import { createSettings, type SettingsArea } from './settings';
+import { createSettings, type SettingsArea, type SettingsCallbacks } from './settings';
 import {
   createContentArea,
   addTranscription as addEntry,
@@ -18,7 +18,6 @@ let panel: HTMLElement | null = null;
 let settingsInstance: SettingsArea | null = null;
 let dragController: AbortController | null = null;
 let stopBtnEl: HTMLButtonElement | null = null;
-let hasRequestedPreload = false;
 
 // ── Public API ─────────────────────────────────────────────────────
 
@@ -53,7 +52,6 @@ export function initPanel(): HTMLElement {
 
     const savedLang = res[STORAGE_KEYS.selectedLanguage];
     if (!savedLang || savedLang === 'auto') {
-      panel!.style.display = '';
       settingsInstance?.toggle(true);
       settingsInstance?.showLanguagePrompt();
       const contentEl = panel!.querySelector<HTMLElement>('#wa-tr-content');
@@ -97,18 +95,16 @@ export function initPanel(): HTMLElement {
     }
   });
 
-  const exportBtn   = iconBtn('💾', S.tipExport);
   const copyAllBtn  = iconBtn('📋', S.tipCopyAll);
   const clearListBtn = iconBtn('🗑', S.tipClearList);
-  const clearCacheBtn = iconBtn('↺', S.tipClearCache);
-  clearCacheBtn.style.fontSize = '16px';
-  const silentModeBtn = iconBtn('🔊', S.labelSilentMode);
+  const silentModeBtn = iconBtn('🔊', S.tipSilentOff);
   silentModeBtn.style.fontSize = '14px';
 
   // Set initial state and sync
   void chrome.storage.local.get(STORAGE_KEYS.silentMode).then(res => {
     const isSilent = !!res[STORAGE_KEYS.silentMode];
     silentModeBtn.textContent = isSilent ? '🔇' : '🔊';
+    silentModeBtn.title = isSilent ? S.tipSilentOn : S.tipSilentOff;
     silentModeBtn.classList.toggle('wa-tr-icon-btn--active', isSilent);
   }).catch(console.error);
   silentModeBtn.addEventListener('click', () => {
@@ -120,6 +116,7 @@ export function initPanel(): HTMLElement {
     if (areaName === 'local' && changes[STORAGE_KEYS.silentMode]) {
       const isSilent = !!changes[STORAGE_KEYS.silentMode].newValue;
       silentModeBtn.textContent = isSilent ? '🔇' : '🔊';
+      silentModeBtn.title = isSilent ? S.tipSilentOn : S.tipSilentOff;
       silentModeBtn.classList.toggle('wa-tr-icon-btn--active', isSilent);
     }
   });
@@ -135,12 +132,47 @@ export function initPanel(): HTMLElement {
 
   const btnGroup = document.createElement('div');
   btnGroup.className = 'wa-tr-btn-group';
-  btnGroup.append(stopBtnEl, pauseBtn, exportBtn, copyAllBtn, silentModeBtn, clearListBtn, clearCacheBtn, settingsBtn, closeBtn);
+  btnGroup.append(stopBtnEl, pauseBtn, copyAllBtn, silentModeBtn, clearListBtn, settingsBtn, closeBtn);
 
   header.append(title, btnGroup);
 
   // ── Settings & Content ─────────────────────────────────────────
-  settingsInstance = createSettings();
+  const settingsCallbacks: SettingsCallbacks = {
+    onExport: () => {
+      const texts = copyAllTexts(panel!);
+      if (texts.length === 0) return;
+      const blob = new Blob([texts.join('\n\n')], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `transcriptions-${new Date().toISOString().slice(0, 10)}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    },
+    onClearCache: () => {
+      void (async () => {
+        const prefs = await chrome.storage.local.get([
+          STORAGE_KEYS.selectedModel,
+          STORAGE_KEYS.selectedLanguage,
+          STORAGE_KEYS.downloadedModels,
+        ]);
+        await chrome.storage.local.clear();
+        const restore: Record<string, unknown> = {};
+        if (prefs[STORAGE_KEYS.selectedModel])
+          restore[STORAGE_KEYS.selectedModel] = prefs[STORAGE_KEYS.selectedModel];
+        if (prefs[STORAGE_KEYS.selectedLanguage])
+          restore[STORAGE_KEYS.selectedLanguage] = prefs[STORAGE_KEYS.selectedLanguage];
+        if (prefs[STORAGE_KEYS.downloadedModels])
+          restore[STORAGE_KEYS.downloadedModels] = prefs[STORAGE_KEYS.downloadedModels];
+        if (Object.keys(restore).length > 0)
+          await chrome.storage.local.set(restore);
+        window.dispatchEvent(new CustomEvent('wa-transcriber:cache-cleared'));
+      })().catch(console.error);
+    },
+  };
+  settingsInstance = createSettings(settingsCallbacks);
   const contentEl = createContentArea();
 
   panel.append(header, settingsInstance.element, contentEl);
@@ -168,21 +200,6 @@ export function initPanel(): HTMLElement {
     }
   });
 
-  exportBtn.addEventListener('click', () => {
-    const texts = copyAllTexts(panel!);
-    if (texts.length === 0) return;
-    const blob = new Blob([texts.join('\n\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `transcriptions-${new Date().toISOString().slice(0, 10)}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    flashButton(exportBtn, '✓', 'wa-tr-icon-btn--success', 1500);
-  });
-
   copyAllBtn.addEventListener('click', () => {
     const texts = copyAllTexts(panel!);
     if (texts.length === 0) return;
@@ -195,56 +212,22 @@ export function initPanel(): HTMLElement {
     clearEntries(panel!);
   });
 
-  clearCacheBtn.addEventListener('click', () => {
-    void (async () => {
-      // Preserve user preferences and downloaded-model flags across cache wipe.
-      const prefs = await chrome.storage.local.get([
-        STORAGE_KEYS.selectedModel,
-        STORAGE_KEYS.selectedLanguage,
-        STORAGE_KEYS.downloadedModels,
-      ]);
-      await chrome.storage.local.clear();
-      const restore: Record<string, unknown> = {};
-      if (prefs[STORAGE_KEYS.selectedModel])
-        restore[STORAGE_KEYS.selectedModel] = prefs[STORAGE_KEYS.selectedModel];
-      if (prefs[STORAGE_KEYS.selectedLanguage])
-        restore[STORAGE_KEYS.selectedLanguage] = prefs[STORAGE_KEYS.selectedLanguage];
-      if (prefs[STORAGE_KEYS.downloadedModels])
-        restore[STORAGE_KEYS.downloadedModels] = prefs[STORAGE_KEYS.downloadedModels];
-      if (Object.keys(restore).length > 0)
-        await chrome.storage.local.set(restore);
-
-      flashButton(clearCacheBtn, '✓', 'wa-tr-icon-btn--active', 1800);
-      // Tell the content script to clear its in-memory blob-URL dedup set so
-      // replaying the same voice message re-triggers transcription.
-      window.dispatchEvent(new CustomEvent('wa-transcriber:cache-cleared'));
-    })().catch(console.error);
-  });
-
   return panel;
 }
 
 /**
  * Toggle the panel visibility.
  * If the panel hasn't been created yet, creates it and makes it visible.
- * The first time the panel becomes visible, kicks off the model preload.
+ * Model loading happens on-demand at the first transcription request.
  */
 export function togglePanel(): void {
   if (!panel || !document.contains(panel)) {
     initPanel();
     panel!.style.display = '';
-    triggerPreload();
     return;
   }
   const isHidden = panel.style.display === 'none';
   panel.style.display = isHidden ? '' : 'none';
-  if (isHidden) triggerPreload();
-}
-
-function triggerPreload(): void {
-  if (hasRequestedPreload) return;
-  hasRequestedPreload = true;
-  void chrome.runtime.sendMessage({ type: 'PRELOAD_MODEL' }).catch(() => {});
 }
 
 /**
