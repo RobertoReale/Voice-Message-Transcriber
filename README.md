@@ -19,15 +19,15 @@ Transcription runs locally using [Whisper](https://openai.com/research/whisper) 
 ## Features
 
 - **100% local** — no API key, no server, no audio sent anywhere
-- **Automatic** — triggers when a voice message starts playing
+- **On-demand** — only active while the floating panel is open; dormant otherwise
 - **Cached** — the same audio is never transcribed twice (SHA-256 hash stored in `chrome.storage.local`)
-- **Three Whisper models** — Tiny (~40 MB), Small (~130 MB, default), Large v3 Turbo (~800 MB)
-- **14 languages** — plus auto-detect
+- **Three Whisper models** — Tiny (~40 MB), Small (~130 MB, recommended), Large v3 Turbo (~800 MB)
+- **14 languages** — select your language once in settings
 - **Model management** — download and delete models directly from the settings panel
 - **Visual Queue** — placeholder bubbles indicate which queued voice messages are waiting to be processed
-- **Pause** — temporarily disable the extension from processing new voice messages, while keeping it active
+- **Pause** — keep the panel open but temporarily stop transcribing new messages
 - **Silent Mode** — automatically mute the voice message while transcribing
-- **Export** — save all transcriptions to a text file
+- **Export** — save all transcriptions to a text file (in settings)
 - **Timestamps** — optional [MM:SS] markers in the text
 - **Floating panel** — draggable, persistent across navigation, close and reopen any time
 - **Copy** — click any entry to copy it, or use "Copy all"
@@ -62,24 +62,26 @@ Then load the extension in Chrome:
 ## Usage
 
 1. Open any supported platform
-2. Play a voice message — the extension captures it automatically
-3. **First run only**: the selected Whisper model downloads and caches in the browser; a progress bar appears in the panel
-4. The transcription panel (bottom-right) shows the result
+2. Click the extension icon (top-right of Chrome) to open the transcription panel
+3. **First run**: open ⚙ Settings, select your language, then choose a model — it downloads automatically (~130 MB for the recommended Whisper Small)
+4. Keep the panel open and play any voice message — the transcription appears in the panel
 5. Click any entry to copy it to the clipboard
+
+> **Note:** The extension is dormant while the panel is closed — no audio is intercepted or transcribed.
 
 ### Panel buttons
 
 | Button | Action |
 |--------|--------|
-| ⚙️ | Settings — model, language, timestamps and silent mode selector |
-| 💾 | Export all transcriptions to a text file |
-| ⏸️/▶️ | Pause/Resume automatic transcription (saves CPU when you only want to listen) |
-| 📋 | Copy all transcriptions |
-| 🔊/🔇 | Toggle Silent Mode (mutes the audio of the voice message when played) |
-| 🗑 | Clear the list (cache preserved — same audio won't re-transcribe) |
-| ↺ | Clear cache — forces re-transcription on next play |
-| ⏹ | Stop current transcription |
+| ⚙️ | Settings — language, model, download, export, timestamps and more |
+| ⏸️/▶️ | Pause/Resume transcription (keeps panel open but stops processing new messages) |
+| 📋 | Copy all transcriptions to clipboard |
+| 🔊/🔇 | Toggle Silent Mode (mutes the audio of the voice message when transcribing) |
+| 🗑 | Clear the visible list (cache preserved — same audio won't re-transcribe) |
+| ⏹ | Stop the current in-progress transcription |
 | ✕ | Hide panel (reopen from extension icon) |
+
+Export and cache controls are in ⚙ Settings.
 
 ---
 
@@ -136,7 +138,7 @@ Models are fetched from Hugging Face via transformers.js and stored in the brows
 | Model | Quantization | Size | Notes |
 |---|---|---|---|
 | `onnx-community/whisper-tiny` | q4 | ~40 MB | fastest |
-| `onnx-community/whisper-small` | q4 | ~130 MB | default |
+| `onnx-community/whisper-small` | q4 | ~130 MB | default · **recommended** |
 | `onnx-community/whisper-large-v3-turbo` | q4 | ~800 MB | most accurate |
 
 WebGPU is intentionally disabled — ONNX Runtime WebGPU has numerical overflow issues with q4 models on Windows, causing Whisper to hallucinate `[Music]` instead of speech. WASM inference uses up to 4 threads when `SharedArrayBuffer` is available.
