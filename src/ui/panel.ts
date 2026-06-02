@@ -18,6 +18,7 @@ let panel: HTMLElement | null = null;
 let settingsInstance: SettingsArea | null = null;
 let dragController: AbortController | null = null;
 let stopBtnEl: HTMLButtonElement | null = null;
+let hasRequestedPreload = false;
 
 // ── Public API ─────────────────────────────────────────────────────
 
@@ -226,14 +227,24 @@ export function initPanel(): HTMLElement {
 /**
  * Toggle the panel visibility.
  * If the panel hasn't been created yet, creates it and makes it visible.
+ * The first time the panel becomes visible, kicks off the model preload.
  */
 export function togglePanel(): void {
   if (!panel || !document.contains(panel)) {
     initPanel();
     panel!.style.display = '';
+    triggerPreload();
     return;
   }
-  panel.style.display = panel.style.display === 'none' ? '' : 'none';
+  const isHidden = panel.style.display === 'none';
+  panel.style.display = isHidden ? '' : 'none';
+  if (isHidden) triggerPreload();
+}
+
+function triggerPreload(): void {
+  if (hasRequestedPreload) return;
+  hasRequestedPreload = true;
+  void chrome.runtime.sendMessage({ type: 'PRELOAD_MODEL' }).catch(() => {});
 }
 
 /**

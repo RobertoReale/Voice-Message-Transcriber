@@ -16,12 +16,8 @@ import {
 import { S } from '../shared/strings';
 import { STORAGE_KEYS, type ExtensionMessage } from '../shared/types';
 
-// ── Initialise panel (hidden) and start preloading model on page load ──
+// ── Initialise panel (hidden) — model is loaded lazily when the user opens the panel ──
 const panel = initPanel();
-
-// Ask the service worker to start loading the model immediately so it's
-// ready before the user first plays a voice message.
-void chrome.runtime.sendMessage({ type: 'PRELOAD_MODEL' }).catch(() => {});
 
 // Sync silent mode to injected script
 void chrome.storage.local.get(STORAGE_KEYS.silentMode).then(res => {
@@ -75,8 +71,11 @@ window.addEventListener('message', (event) => {
   if (event.data?.source !== 'WA_TRANSCRIBER') return;
   if (event.data?.type !== 'AUDIO_SRC_SET') return;
 
+  // Only transcribe when the user has explicitly opened the panel.
+  if (!panel || panel.style.display === 'none') return;
+
   const { blobUrl } = event.data as { blobUrl: string };
-  
+
   void chrome.storage.local.get(STORAGE_KEYS.isPaused).then(res => {
     if (res[STORAGE_KEYS.isPaused]) {
       console.log('[WA Transcriber] Transcription paused by user.');
