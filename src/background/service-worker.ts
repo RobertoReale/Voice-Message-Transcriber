@@ -115,20 +115,20 @@ async function sendToOffscreen(
   language: string,
   returnTimestamps?: boolean,
   hash?: string
-): Promise<string> {
+): Promise<{ text: string; elapsedMs?: number }> {
   // Retry a few times in case the offscreen document's listener isn't
   // registered yet (race window right after createDocument resolves).
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const text = (await chrome.runtime.sendMessage({
+      const response = (await chrome.runtime.sendMessage({
         type: 'WHISPER_TRANSCRIBE',
         pcmBase64,
         model: modelId,
         language,
         returnTimestamps,
         hash,
-      })) as string | undefined;
-      return text ?? '';
+      })) as { text?: string; elapsedMs?: number } | undefined;
+      return { text: response?.text ?? '', elapsedMs: response?.elapsedMs };
     } catch (err) {
       const msg = String(err);
       if (msg.includes('Receiving end does not exist') && attempt < 2) {
@@ -139,7 +139,7 @@ async function sendToOffscreen(
       throw err;
     }
   }
-  return '';
+  return { text: '' };
 }
 
 // ── Port-based transcription handler ─────────────────────────────────────
@@ -172,9 +172,10 @@ chrome.runtime.onConnect.addListener((port) => {
     }
 
     let text = '';
+    let elapsedMs: number | undefined;
     try {
-      text = await sendToOffscreen(message.pcmBase64!, modelId, language, message.returnTimestamps, message.hash);
-      console.log('[WA Transcriber SW] Offscreen response:', JSON.stringify(text));
+      ({ text, elapsedMs } = await sendToOffscreen(message.pcmBase64!, modelId, language, message.returnTimestamps, message.hash));
+      console.log('[WA Transcriber SW] Offscreen response:', JSON.stringify(text), elapsedMs ? `(${elapsedMs}ms)` : '');
     } catch (err) {
       if (String(err).includes('message channel closed')) {
         console.log('[WA Transcriber SW] Transcription stopped by user.');
@@ -188,7 +189,7 @@ chrome.runtime.onConnect.addListener((port) => {
     }
 
     try {
-      port.postMessage({ type: 'TRANSCRIBE_RESULT', text });
+      port.postMessage({ type: 'TRANSCRIBE_RESULT', text, elapsedMs });
     } catch {
       // Port was disconnected (tab closed, etc.) — nothing to do.
     }

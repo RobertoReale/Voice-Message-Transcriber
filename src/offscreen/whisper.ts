@@ -11,6 +11,12 @@ window.addEventListener('unhandledrejection', (event) => {
 const wasmBase = chrome.runtime.getURL('wasm/');
 (env as any).backends.onnx.wasm.wasmPaths = wasmBase;
 (env as any).backends.onnx.logLevel = 'fatal';
+// transformers.js sets webgpu.powerPreference = 'high-performance' by default, which
+// triggers a native Chromium warning on Windows ("currently ignored", crbug.com/369219127).
+// Clear it so requestAdapter() is called without the option and the warning never fires.
+if ((env as any).backends?.onnx?.webgpu) {
+  (env as any).backends.onnx.webgpu.powerPreference = undefined;
+}
 
 function isOnnxNoise(msg: string): boolean {
   return msg.includes('VerifyEachNodeIsAssignedToAnEp')
@@ -335,12 +341,12 @@ chrome.runtime.onMessage.addListener(
             no_speech_threshold: 0.5,
           } as Parameters<TranscriberPipeline>[1]);
 
-          const elapsed = ((Date.now() - startMs) / 1000).toFixed(1);
-          console.log('[WA Transcriber] Whisper raw result:', result, `(${elapsed}s)`);
+          const elapsedMs = Date.now() - startMs;
+          console.log('[WA Transcriber] Whisper raw result:', result, `(${(elapsedMs / 1000).toFixed(1)}s)`);
 
           if (stopRequested) {
             console.log('[WA Transcriber] Transcription discarded (user stopped).');
-            try { sr(''); } catch { /* channel already closed */ }
+            try { sr({ text: '' }); } catch { /* channel already closed */ }
             return;
           }
 
@@ -355,9 +361,9 @@ chrome.runtime.onMessage.addListener(
               type: 'STATUS_UPDATE',
               status: text ? S.noiseOnly(text) : S.noText,
             });
-            try { sr(''); } catch { /* channel already closed */ }
+            try { sr({ text: '' }); } catch { /* channel already closed */ }
           } else {
-            try { sr(text); } catch { /* channel already closed */ }
+            try { sr({ text, elapsedMs }); } catch { /* channel already closed */ }
           }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
@@ -366,10 +372,10 @@ chrome.runtime.onMessage.addListener(
             type: 'STATUS_UPDATE',
             status: S.whisperError(errMsg),
           });
-          try { sr(''); } catch { /* channel already closed */ }
+          try { sr({ text: '' }); } catch { /* channel already closed */ }
         }
       })
-      .catch(() => { try { sr(''); } catch { /* channel already closed */ } });
+      .catch(() => { try { sr({ text: '' }); } catch { /* channel already closed */ } });
 
     return true;
   }

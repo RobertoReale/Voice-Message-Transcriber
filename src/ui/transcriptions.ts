@@ -44,7 +44,7 @@ export function createContentArea(): HTMLElement {
  *
  * @param container — the panel root element (not the content div).
  */
-export function addTranscription(container: HTMLElement, text: string): void {
+export function addTranscription(container: HTMLElement, text: string, elapsedMs?: number): void {
   const content = getContent(container);
   const emptyEl = content.querySelector<HTMLElement>('#wa-tr-empty');
   if (emptyEl) emptyEl.style.display = 'none';
@@ -69,7 +69,14 @@ export function addTranscription(container: HTMLElement, text: string): void {
   hint.className = 'wa-tr-entry-hint';
   hint.textContent = S.clickToCopy;
 
-  meta.append(timeEl, hint);
+  meta.append(timeEl);
+  if (elapsedMs !== undefined) {
+    const durationEl = document.createElement('span');
+    durationEl.className = 'wa-tr-entry-duration';
+    durationEl.textContent = `${(elapsedMs / 1000).toFixed(1)}s`;
+    meta.append(durationEl);
+  }
+  meta.append(hint);
 
   const textEl = document.createElement('div');
   textEl.className = 'wa-tr-text';

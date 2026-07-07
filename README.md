@@ -142,7 +142,7 @@ Models are fetched from Hugging Face via transformers.js and stored in the brows
 | `onnx-community/whisper-large-v3-turbo` | q4 | ~800 MB | most accurate |
 
 WebGPU is intentionally disabled — ONNX Runtime WebGPU has numerical overflow issues with q4 models on Windows, causing Whisper to hallucinate `[Music]` instead of speech. WASM inference uses up to 4 threads when `SharedArrayBuffer` is available.
-*(Note: You can track the progress of the WebGPU fix in the [Transformers.js issue tracker](https://github.com/huggingface/transformers.js/issues). Once resolved, the extension can be updated to support WebGPU for a massive speed boost).*
+*(Note: tracked upstream at [microsoft/onnxruntime#26732](https://github.com/microsoft/onnxruntime/issues/26732), fix proposed in [PR #29599](https://github.com/microsoft/onnxruntime/pull/29599) — locally validated, ~2x speedup with no accuracy loss once merged. See [docs/webgpu-onnxruntime-fix.md](docs/webgpu-onnxruntime-fix.md) for test methodology and re-enable steps.)*
 
 Key inference settings that reduce hallucinations and repetition loops:
 

@@ -220,9 +220,9 @@ async function handleAudioBlob(blobUrl: string): Promise<void> {
   if (panel) {
     addPendingEntry(panel, hash, S.inQueueBubble(durationLabel));
   }
-    const text = await new Promise<string>((resolve) => {
+    const { text, elapsedMs } = await new Promise<{ text: string; elapsedMs?: number }>((resolve) => {
       let settled = false;
-      const settle = (result: string) => {
+      const settle = (result: { text: string; elapsedMs?: number }) => {
         if (settled) return;
         settled = true;
         setTranscribing(false);
@@ -232,14 +232,14 @@ async function handleAudioBlob(blobUrl: string): Promise<void> {
 
       const port = chrome.runtime.connect({ name: 'transcriber' });
 
-    port.onMessage.addListener((msg: { type: string; text?: string }) => {
-      if (msg.type === 'TRANSCRIBE_RESULT') settle(msg.text ?? '');
+    port.onMessage.addListener((msg: { type: string; text?: string; elapsedMs?: number }) => {
+      if (msg.type === 'TRANSCRIBE_RESULT') settle({ text: msg.text ?? '', elapsedMs: msg.elapsedMs });
     });
 
     port.onDisconnect.addListener(() => {
       if (!settled) {
         console.warn('[WA Transcriber] Port disconnected unexpectedly:', chrome.runtime.lastError?.message);
-        settle('');
+        settle({ text: '' });
       }
     });
 
@@ -252,7 +252,7 @@ async function handleAudioBlob(blobUrl: string): Promise<void> {
 
   if (text) {
     stoppedByUser = false;
-    addTranscription(panel, text);
+    addTranscription(panel, text, elapsedMs);
   } else if (stoppedByUser) {
     // Status already shows "Transcription stopped." — don't overwrite with "no text".
     stoppedByUser = false;

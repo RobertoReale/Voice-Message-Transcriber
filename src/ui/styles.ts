@@ -312,6 +312,11 @@ export function injectStyles(): void {
       font-size: 10px;
       color: ${C.textSecondary};
     }
+    .wa-tr-entry-duration {
+      font-size: 10px;
+      color: ${C.textSecondary};
+      opacity: 0.7;
+    }
     .wa-tr-entry-hint {
       font-size: 10px;
       color: ${C.textSecondary};
