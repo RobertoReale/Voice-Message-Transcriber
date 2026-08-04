@@ -141,9 +141,9 @@ Models are fetched from Hugging Face via transformers.js and stored in the brows
 | `onnx-community/whisper-small` | q4 | ~130 MB | default · **recommended** |
 | `onnx-community/whisper-large-v3-turbo` | q4 | ~800 MB | most accurate |
 
-WebGPU is used when the browser exposes it, with automatic fallback to WASM if the adapter is unavailable or the GPU pipeline throws. WASM inference uses up to 4 threads when `SharedArrayBuffer` is available.
+Small and Large v3 Turbo run on the GPU through WebGPU, with automatic fallback to WASM if the adapter is unavailable or the GPU pipeline throws. Tiny stays on WASM: it is genuinely faster there, because at that model size the GPU dispatch overhead costs more than the compute it saves. WASM inference uses up to 4 threads when `SharedArrayBuffer` is available.
 
-WebGPU used to be disabled for q4, because ONNX Runtime's WebGPU backend returned `[Music]` instead of speech on those models. That was re-measured on 2026-08-04 against the pinned dependency stack, which has not changed since the first commit: on whisper-small q4, WebGPU produces **character-identical** output to WASM on three real voice messages and runs ~1.5x faster on an Intel Iris Xe (more on a discrete GPU). The failure no longer reproduces, so the exclusion has been removed — see [docs/webgpu-onnxruntime-fix.md](docs/webgpu-onnxruntime-fix.md) for the method and the numbers. q8 stays excluded (untested crash, and no model here uses it).
+WebGPU used to be disabled for all q4 models, because ONNX Runtime's WebGPU backend returned `[Music]` instead of speech on them. Re-measured on 2026-08-04 against the pinned dependency stack, which has not changed since the first commit: output is **character-identical** to WASM on all three models, on real voice messages, and WebGPU is 1.5x faster on Small and 2.8x on Large v3 Turbo. The failure does not reproduce on any ONNX Runtime version from 1.21.0-dev (Oct 2024) to 1.26.0-dev, nor on Chrome 135 through 150 — see [docs/webgpu-onnxruntime-fix.md](docs/webgpu-onnxruntime-fix.md) for the method, the numbers and what was ruled out. q8 stays excluded outright (untested crash, and no model here uses it).
 
 Key inference settings that reduce hallucinations and repetition loops:
 

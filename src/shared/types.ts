@@ -10,6 +10,14 @@ export interface ModelConfig {
   label: string;
   badge: string;
   desc: string;
+  /**
+   * Whether to run this model on the GPU when WebGPU is available.
+   * Measured per model rather than assumed: on a 25.7 s clip, tiny is faster on
+   * WASM on both an Intel Iris Xe and a discrete GPU (1.7 s vs 2.4 s at steady
+   * state), because the dispatch overhead outweighs the compute at that size.
+   * Small and large-v3-turbo are 1.5x and 2.8x faster on WebGPU.
+   */
+  webgpu: boolean;
 }
 
 export const MODEL_CONFIGS: Record<ModelId, ModelConfig> = {
@@ -18,18 +26,21 @@ export const MODEL_CONFIGS: Record<ModelId, ModelConfig> = {
     label: 'Whisper Tiny',
     badge: '🚀',
     desc: '~40 MB · fastest',
+    webgpu: false,
   },
   'onnx-community/whisper-small': {
     dtype: 'q4',
     label: 'Whisper Small',
     badge: '⚡',
     desc: '~130 MB · fast · recommended',
+    webgpu: true,
   },
   'onnx-community/whisper-large-v3-turbo': {
     dtype: 'q4',
     label: 'Whisper Large v3 Turbo',
     badge: '🎯',
     desc: '~800 MB · more accurate',
+    webgpu: true,
   },
 };
 

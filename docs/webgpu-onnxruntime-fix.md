@@ -67,23 +67,50 @@ or erase a 2x difference.
 ~3x slower on WASM and ~1.6x slower on WebGPU than the pinned 3.8.1. The fastest
 configuration measured is the stack already pinned here, with WebGPU enabled.
 
+## All three models, not just the default
+
+The earlier round only covered whisper-small, which is not enough to justify
+lifting an exclusion that applies to all of them. On the 25.7 s clip, arm A:
+
+| model | WebGPU | WASM | output |
+|---|---:|---:|---|
+| whisper-tiny | 2.4 s | **1.7 s** | identical |
+| whisper-small | **11.9 s** | 17.6 s | identical |
+| whisper-large-v3-turbo | **19.4 s** | 54.4 s | identical |
+
+Correctness holds everywhere. Speed does not: **tiny is faster on WASM**, on an
+Intel Iris Xe and on a discrete GPU alike, and it stays that way at steady state
+over repeated runs, so it is dispatch overhead rather than shader warm-up. At that
+model size there is not enough compute per kernel to pay for going to the GPU.
+
+So the choice is now per model, via the `webgpu` flag in `MODEL_CONFIGS`: off for
+tiny, on for small and large-v3-turbo. It is a speed decision, not a correctness
+one.
+
 ## So what was the original `[Music]`?
 
-Unresolved, and worth being straight about. The exclusion has been in the code
-since the first commit, so the failure predates this repository's history, and
-nothing recorded which browser or driver it was seen on. What can be ruled out:
+Not identified, and worth being straight about rather than inventing a story. The
+exclusion has been in the code since the first commit, so the failure predates this
+repository's history and nothing recorded the conditions. What has been ruled out
+by re-running the same bench against each variable in turn:
 
-- **Not the pinned packages.** `package-lock.json` has never changed — transformers
-  3.8.1 and `onnxruntime-web` 1.22.0-dev.20250409 since day one. The bytes that
-  produced `[Music]` are the bytes that now produce correct output.
+- **Not the ONNX Runtime version.** Four stacks tested, spanning ~22 months of
+  releases: `onnxruntime-web` 1.21.0-dev.20241024 (via transformers 3.0.2, the
+  oldest thing `^3.0.0` resolves to), 1.22.0-dev.20250409 (pinned here),
+  the #29599 source build, and 1.26.0-dev (via transformers 4.2.0). All correct.
+- **Not the browser.** Chrome for Testing 135, 147 and installed 150 — April 2025
+  through August 2026 — same bundle, same audio. All correct.
+- **Not the packages this repo pins.** `package-lock.json` has never changed since
+  the first commit. The bytes that produced `[Music]` are the bytes that now
+  produce correct output.
 - **Not the model.** `onnx-community/whisper-small` has not been touched on the Hub
   since 2025-06-19, well before the exclusion was written.
+- **Not the model size.** tiny and large-v3-turbo behave like small.
 
-That leaves the browser's WebGPU implementation or the GPU driver, both of which
-have moved several versions in the meantime, or an original observation made on a
-stack older than this repo. Either way the exclusion is now costing speed and
-buying nothing, which is what the re-enable is based on — not on a theory of what
-the old bug was.
+What is left is the GPU driver, or something about the original run that was never
+written down. The re-enable rests on the measurements above, not on a theory of
+what the old failure was — and the `webgpu_crash_flag` and WASM fallback are still
+there if it ever comes back.
 
 ## What is still excluded
 
@@ -100,8 +127,7 @@ pipeline creation falls back to WASM.
 Verified at the pipeline level — same code path, same audio decode, same inference
 options — not by driving the extension end-to-end through its offscreen document,
 which is not navigable as a tab and whose MV3 service worker is not awake at
-startup. Worth one manual pass on WhatsApp Web across all three models before
-tagging a release.
+startup. Worth one manual pass on WhatsApp Web before tagging a release.
 
 ## Unrelated, but found on the way
 
