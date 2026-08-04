@@ -68,12 +68,17 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
 
     let useWebGPU = false;
     try {
-      // ONNX Runtime Web WebGPU backend produces silently wrong outputs for
-      // q4 models on Windows (numerical overflow → Whisper hallucinates "[Music]")
-      // and crashes with "Can't perform where op" for q8 models.
-      // Force WASM for both until ONNX Runtime WebGPU fixes these (tracked at
-      // github.com/microsoft/onnxruntime/issues/26732).
-      if ((navigator as any).gpu && !['q4', 'q8'].includes(config.dtype)) {
+      // WebGPU used to be force-disabled for q4 as well, because the ONNX Runtime
+      // Web WebGPU backend returned garbage on those models ("[Music]" instead of
+      // speech). Re-measured on 2026-08-04 against this exact pinned stack
+      // (@huggingface/transformers 3.8.1 → onnxruntime-web 1.22.0-dev.20250409,
+      // unchanged since the first commit): on whisper-small q4, WebGPU output is
+      // character-identical to WASM on three real voice messages, and 1.5x faster
+      // on an Intel Iris Xe (more on a discrete GPU). See docs/webgpu-onnxruntime-fix.md.
+      // The crash flag below plus the WASM fallback in the catch stay as the net.
+      // q8 remains excluded: its "Can't perform where op" crash was never retested,
+      // and no configured model uses q8.
+      if ((navigator as any).gpu && config.dtype !== 'q8') {
         const adapter = await (navigator as any).gpu.requestAdapter();
         if (adapter) {
           const crashFlag = localStorage.getItem('webgpu_crash_flag');

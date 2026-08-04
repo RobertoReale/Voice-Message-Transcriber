@@ -2,7 +2,7 @@
 
 Chrome extension that transcribes voice messages on WhatsApp Web, Telegram Web and Discord — entirely in the browser, with no audio sent anywhere.
 
-Transcription runs locally using [Whisper](https://openai.com/research/whisper) via [transformers.js](https://github.com/huggingface/transformers.js) and ONNX Runtime WebAssembly. No API key or account required.
+Transcription runs locally using [Whisper](https://openai.com/research/whisper) via [transformers.js](https://github.com/huggingface/transformers.js) and ONNX Runtime — on the GPU through WebGPU where available, falling back to WebAssembly otherwise. No API key or account required.
 
 ---
 
@@ -92,7 +92,7 @@ src/
 ├── injected/interceptor.ts       — HTMLMediaElement.src patch (world: MAIN, document_start)
 ├── content/index.ts              — fetch, OGG/Opus decode, cache check, port to SW
 ├── background/service-worker.ts — port router, offscreen lifecycle, model cache reconciliation
-├── offscreen/whisper.ts          — Whisper pipeline (transformers.js + ONNX WASM)
+├── offscreen/whisper.ts          — Whisper pipeline (transformers.js + ONNX WebGPU/WASM)
 └── ui/                           — floating panel, settings, styles, drag
 ```
 
@@ -119,7 +119,7 @@ Site assigns audio URL (blob or CDN)
           → service worker
               chrome.runtime.sendMessage(WHISPER_TRANSCRIBE)
               → offscreen document
-                  load / reuse Whisper model (ONNX WASM)
+                  load / reuse Whisper model (ONNX WebGPU, WASM fallback)
                   run inference
               ← text
             store in chrome.storage.local
@@ -141,8 +141,9 @@ Models are fetched from Hugging Face via transformers.js and stored in the brows
 | `onnx-community/whisper-small` | q4 | ~130 MB | default · **recommended** |
 | `onnx-community/whisper-large-v3-turbo` | q4 | ~800 MB | most accurate |
 
-WebGPU is intentionally disabled — ONNX Runtime WebGPU has numerical overflow issues with q4 models on Windows, causing Whisper to hallucinate `[Music]` instead of speech. WASM inference uses up to 4 threads when `SharedArrayBuffer` is available.
-*(Note: tracked upstream at [microsoft/onnxruntime#26732](https://github.com/microsoft/onnxruntime/issues/26732), fix proposed in [PR #29599](https://github.com/microsoft/onnxruntime/pull/29599) — locally validated, ~2x speedup with no accuracy loss once merged. See [docs/webgpu-onnxruntime-fix.md](docs/webgpu-onnxruntime-fix.md) for test methodology and re-enable steps.)*
+WebGPU is used when the browser exposes it, with automatic fallback to WASM if the adapter is unavailable or the GPU pipeline throws. WASM inference uses up to 4 threads when `SharedArrayBuffer` is available.
+
+WebGPU used to be disabled for q4, because ONNX Runtime's WebGPU backend returned `[Music]` instead of speech on those models. That was re-measured on 2026-08-04 against the pinned dependency stack, which has not changed since the first commit: on whisper-small q4, WebGPU produces **character-identical** output to WASM on three real voice messages and runs ~1.5x faster on an Intel Iris Xe (more on a discrete GPU). The failure no longer reproduces, so the exclusion has been removed — see [docs/webgpu-onnxruntime-fix.md](docs/webgpu-onnxruntime-fix.md) for the method and the numbers. q8 stays excluded (untested crash, and no model here uses it).
 
 Key inference settings that reduce hallucinations and repetition loops:
 
