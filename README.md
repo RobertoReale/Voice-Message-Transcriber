@@ -178,6 +178,7 @@ Key inference settings that reduce hallucinations and repetition loops:
 npm run build   # production build → dist/
 npm run dev     # same as build (reload extension manually in chrome://extensions after each build)
 npm run lint    # TypeScript type check (tsc --noEmit)
+npm test        # unit tests (node:test, TypeScript run directly)
 ```
 
 ---

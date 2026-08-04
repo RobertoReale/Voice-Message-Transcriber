@@ -4,6 +4,19 @@
 // Captured patterns (manifest limits which sites this script is injected on):
 //   • blob: URLs  — WhatsApp Web and Telegram Web download audio locally first
 //   • Discord CDN voice messages — signed HTTPS URLs from cdn.discordapp.com
+//
+// The manifest injects this at page load; the service worker also injects it
+// into tabs that were already open at install time. Patching the prototype
+// twice would post every event twice, so the second run bails out. The marker
+// sits on the page's own window — this script never touches chrome.* APIs, so
+// it is never orphaned by an extension reload and a plain flag is enough.
+const MARKER = '__waTranscriberInterceptor';
+if (!(MARKER in window)) {
+  Object.defineProperty(window, MARKER, { value: true, configurable: true });
+  install();
+}
+
+function install(): void {
 let isSilentMode = false;
 
 window.addEventListener('message', (event) => {
@@ -64,3 +77,4 @@ window.addEventListener('message', (event) => {
     return origPlay.call(this);
   };
 })();
+}

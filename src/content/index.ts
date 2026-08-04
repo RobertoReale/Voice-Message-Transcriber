@@ -14,275 +14,368 @@ import {
   removePendingEntry,
 } from '../ui/panel';
 import { S } from '../shared/strings';
-import { STORAGE_KEYS, type ExtensionMessage } from '../shared/types';
+import {
+  STORAGE_KEYS,
+  transcriptionKey,
+  type CachedTranscription,
+  type ExtensionMessage,
+} from '../shared/types';
+import { float32ToBase64 } from '../shared/pcm';
 
-// ── Initialise panel (hidden) — model is loaded lazily when the user opens the panel ──
-const panel = initPanel();
-
-// Sync silent mode to injected script
-void chrome.storage.local.get(STORAGE_KEYS.silentMode).then(res => {
-  window.postMessage({ source: 'WA_TRANSCRIBER_CONTENT', type: 'SYNC_SILENT_MODE', silentMode: !!res[STORAGE_KEYS.silentMode] }, window.location.origin);
-}).catch(console.error);
-
-chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === 'local' && changes[STORAGE_KEYS.silentMode]) {
-    window.postMessage({ source: 'WA_TRANSCRIBER_CONTENT', type: 'SYNC_SILENT_MODE', silentMode: !!changes[STORAGE_KEYS.silentMode].newValue }, window.location.origin);
+// ── Double-injection guard ─────────────────────────────────────────────
+// The manifest injects this script when a page loads; the service worker also
+// injects it via chrome.scripting into tabs that were already open at install
+// time. Both paths can fire for the same frame if the page finishes loading
+// mid-injection. The marker lives on the isolated world's window, which every
+// copy of this script in the frame shares, so the second copy stays inert.
+declare global {
+  interface Window {
+    __waTranscriberLoaded?: boolean;
   }
-});
+}
 
-// ── Helpers ────────────────────────────────────────────────────────────
+if (!window.__waTranscriberLoaded) {
+  window.__waTranscriberLoaded = true;
+  main();
+}
 
-function float32ToBase64(float32: Float32Array): string {
-  const uint8 = new Uint8Array(float32.buffer);
-  let binary = '';
-  const len = uint8.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(uint8[i]);
+function main(): void {
+  // ── Initialise panel (hidden) — the model loads lazily on first transcription ──
+  // An orphaned instance (extension updated while this tab stayed open) may have
+  // left its panel in the DOM. Its listeners are dead, so drop the node.
+  document.getElementById('wa-transcriber-panel')?.remove();
+  const panel = initPanel();
+
+  // Sync silent mode to injected script
+  void chrome.storage.local.get(STORAGE_KEYS.silentMode).then(res => {
+    postToInterceptor(!!res[STORAGE_KEYS.silentMode]);
+  }).catch(console.error);
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes[STORAGE_KEYS.silentMode]) {
+      postToInterceptor(!!changes[STORAGE_KEYS.silentMode].newValue);
+    }
+  });
+
+  function postToInterceptor(silentMode: boolean): void {
+    window.postMessage(
+      { source: 'WA_TRANSCRIBER_CONTENT', type: 'SYNC_SILENT_MODE', silentMode },
+      window.location.origin
+    );
   }
-  return btoa(binary);
-}
 
-const processedBlobs = new Set<string>();
+  // ── Helpers ────────────────────────────────────────────────────────────
 
-// When the user clears the transcription cache, also wipe the in-memory
-// blob-URL dedup set so replaying the same voice message re-transcribes it.
-window.addEventListener('wa-transcriber:cache-cleared', () => {
-  processedBlobs.clear();
-  console.log('[WA Transcriber] Blob dedup cache cleared — next play will re-transcribe');
-});
-// Set to true when TRANSCRIPTION_STOPPED arrives so we don't overwrite the
-// "stopped" status with "no text detected" when the pipeline result comes back.
-let stoppedByUser = false;
+  const processedBlobs = new Set<string>();
 
-function showStatus(msg: string): void {
-  showStatusInPanel(panel, msg);
-}
+  // When the user clears the transcription cache, also wipe the in-memory
+  // blob-URL dedup set so replaying the same voice message re-transcribes it.
+  window.addEventListener('wa-transcriber:cache-cleared', () => {
+    processedBlobs.clear();
+    console.log('[WA Transcriber] Blob dedup cache cleared — next play will re-transcribe');
+  });
 
-async function getBufferHash(buffer: ArrayBuffer): Promise<string> {
-  const hashBuf = await crypto.subtle.digest('SHA-256', buffer);
-  return Array.from(new Uint8Array(hashBuf))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
+  // ── Per-transcription state ────────────────────────────────────────────
+  // Two voice messages can be in flight at once (the offscreen serialises them,
+  // so the second waits a long time). State is therefore keyed by audio hash
+  // rather than held in module-level booleans, which the two would clobber.
 
-// ── Audio interception ─────────────────────────────────────────────────
+  /** Hashes currently being transcribed. */
+  const inFlight = new Set<string>();
+  /** Hashes whose result must be discarded because the user pressed Stop. */
+  const stoppedHashes = new Set<string>();
 
-window.addEventListener('message', (event) => {
-  if (event.data?.source !== 'WA_TRANSCRIBER') return;
-  if (event.data?.type !== 'AUDIO_SRC_SET') return;
+  function beginTranscription(hash: string): void {
+    inFlight.add(hash);
+    setTranscribing(true);
+  }
 
-  // Only transcribe when the user has explicitly opened the panel.
-  if (!panel || panel.style.display === 'none') return;
+  function endTranscription(hash: string): void {
+    inFlight.delete(hash);
+    if (inFlight.size === 0) setTranscribing(false);
+  }
 
-  const { blobUrl } = event.data as { blobUrl: string };
+  function showStatus(msg: string): void {
+    showStatusInPanel(panel, msg);
+  }
 
-  void chrome.storage.local.get(STORAGE_KEYS.isPaused).then(res => {
-    if (res[STORAGE_KEYS.isPaused]) {
-      console.log('[WA Transcriber] Transcription paused by user.');
+  async function getBufferHash(buffer: ArrayBuffer): Promise<string> {
+    const hashBuf = await crypto.subtle.digest('SHA-256', buffer);
+    return Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
+  /**
+   * Accept only the URLs the interceptor is able to produce. Without this a
+   * hostile script on the page could forge an AUDIO_SRC_SET and have the
+   * extension fetch and transcribe an arbitrary URL on its behalf.
+   */
+  function isAllowedAudioUrl(url: string): boolean {
+    if (url.startsWith(`blob:${window.location.origin}/`)) return true;
+    try {
+      const parsed = new URL(url);
+      return (
+        parsed.protocol === 'https:' &&
+        parsed.hostname === 'cdn.discordapp.com' &&
+        url.includes('voice-message')
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  // ── Audio interception ─────────────────────────────────────────────────
+
+  window.addEventListener('message', (event) => {
+    // Only trust messages this frame posted to itself — i.e. the MAIN-world
+    // interceptor. Anything from another window or origin is not ours.
+    if (event.source !== window) return;
+    if (event.origin !== window.location.origin) return;
+    if (event.data?.source !== 'WA_TRANSCRIBER') return;
+    if (event.data?.type !== 'AUDIO_SRC_SET') return;
+
+    // Only transcribe when the user has explicitly opened the panel.
+    if (!panel || panel.style.display === 'none') return;
+
+    const { blobUrl } = event.data as { blobUrl: unknown };
+    if (typeof blobUrl !== 'string' || !isAllowedAudioUrl(blobUrl)) {
+      console.warn('[WA Transcriber] Ignored AUDIO_SRC_SET with unexpected URL');
       return;
     }
 
-    if (processedBlobs.has(blobUrl)) return;
-    processedBlobs.add(blobUrl);
-    if (processedBlobs.size > 100) {
-      const firstItem = processedBlobs.values().next().value;
-      if (firstItem) processedBlobs.delete(firstItem);
-    }
+    void chrome.storage.local.get(STORAGE_KEYS.isPaused).then(res => {
+      if (res[STORAGE_KEYS.isPaused]) {
+        console.log('[WA Transcriber] Transcription paused by user.');
+        return;
+      }
 
-    // Fetch immediately — WhatsApp may revoke the blob URL shortly after assigning it
-    void handleAudioBlob(blobUrl).catch(console.error);
-  }).catch(console.error);
-});
+      if (processedBlobs.has(blobUrl)) return;
+      processedBlobs.add(blobUrl);
+      if (processedBlobs.size > 100) {
+        const firstItem = processedBlobs.values().next().value;
+        if (firstItem) processedBlobs.delete(firstItem);
+      }
 
-// Decode OGG/Opus to 16 kHz mono Float32 PCM here in the content script rather
-// than in the offscreen document. The content script runs in the WhatsApp Web
-// tab, which has full browser codec support. Chrome MV3 offscreen documents
-// lack OGG/Opus support in AudioContext, causing decodeAudioData to throw.
-async function decodeAudioToFloat32(
-  buffer: ArrayBuffer
-): Promise<{ float32: Float32Array; durationS: number; rms: number } | null> {
-  try {
-    let audioCtx: AudioContext;
+      // Fetch immediately — WhatsApp may revoke the blob URL shortly after assigning it
+      void handleAudioBlob(blobUrl).catch(console.error);
+    }).catch(console.error);
+  });
+
+  // Decode OGG/Opus to 16 kHz mono Float32 PCM here in the content script rather
+  // than in the offscreen document. The content script runs in the WhatsApp Web
+  // tab, which has full browser codec support. Chrome MV3 offscreen documents
+  // lack OGG/Opus support in AudioContext, causing decodeAudioData to throw.
+  async function decodeAudioToFloat32(
+    buffer: ArrayBuffer
+  ): Promise<{ float32: Float32Array; durationS: number; rms: number } | null> {
     try {
-      audioCtx = new AudioContext({ sampleRate: 16000 });
-    } catch (e) {
-      console.error('[WA Transcriber] AudioContext creation failed (user interaction might be required):', e);
+      let audioCtx: AudioContext;
+      try {
+        audioCtx = new AudioContext({ sampleRate: 16000 });
+      } catch (e) {
+        console.error('[WA Transcriber] AudioContext creation failed (user interaction might be required):', e);
+        return null;
+      }
+      let audioBuffer;
+      try {
+        audioBuffer = await audioCtx.decodeAudioData(buffer);
+      } finally {
+        void audioCtx.close().catch(console.error);
+      }
+      // .slice() produces an owned Float32Array so its .buffer can be safely transferred
+      const float32 = audioBuffer.getChannelData(0).slice();
+
+      const durationS = float32.length / 16000;
+
+      let peak = 0;
+      let sumSq = 0;
+      for (let i = 0; i < float32.length; i++) {
+        const v = Math.abs(float32[i]);
+        if (v > peak) peak = v;
+        sumSq += float32[i] * float32[i];
+      }
+      const rms = Math.sqrt(sumSq / float32.length);
+
+      // Normalize quiet recordings so Whisper doesn't mistake low amplitude for silence.
+      if (peak > 0 && peak < 0.5) {
+        const gain = Math.min(1.0 / peak, 4.0);
+        for (let i = 0; i < float32.length; i++) float32[i] *= gain;
+        console.log('[WA Transcriber] Audio normalized, gain:', gain.toFixed(2));
+      }
+
+      console.log('[WA Transcriber] Audio decoded:', {
+        durationS: durationS.toFixed(2),
+        samples: float32.length,
+        peak: peak.toFixed(4),
+        rms: rms.toFixed(4),
+      });
+
+      return { float32, durationS, rms };
+    } catch (err) {
+      console.warn('[WA Transcriber] audio decode failed in content script:', err);
       return null;
     }
-    let audioBuffer;
+  }
+
+  async function handleAudioBlob(blobUrl: string): Promise<void> {
+    const prefs = await chrome.storage.local.get([STORAGE_KEYS.selectedLanguage, STORAGE_KEYS.enableTimestamps]);
+    const lang = prefs[STORAGE_KEYS.selectedLanguage];
+    const returnTimestamps = !!prefs[STORAGE_KEYS.enableTimestamps];
+    if (!lang || lang === 'auto') {
+      console.warn('[WA Transcriber] Cannot transcribe: language not selected.');
+      showLanguagePromptInPanel();
+      return;
+    }
+
+    let buffer: ArrayBuffer;
+
     try {
-      audioBuffer = await audioCtx.decodeAudioData(buffer);
-    } finally {
-      void audioCtx.close().catch(console.error);
-    }
-    // .slice() produces an owned Float32Array so its .buffer can be safely transferred
-    const float32 = audioBuffer.getChannelData(0).slice();
-
-    const durationS = float32.length / 16000;
-
-    let peak = 0;
-    let sumSq = 0;
-    for (let i = 0; i < float32.length; i++) {
-      const v = Math.abs(float32[i]);
-      if (v > peak) peak = v;
-      sumSq += float32[i] * float32[i];
-    }
-    const rms = Math.sqrt(sumSq / float32.length);
-
-    // Normalize quiet recordings so Whisper doesn't mistake low amplitude for silence.
-    if (peak > 0 && peak < 0.5) {
-      const gain = Math.min(1.0 / peak, 4.0);
-      for (let i = 0; i < float32.length; i++) float32[i] *= gain;
-      console.log('[WA Transcriber] Audio normalized, gain:', gain.toFixed(2));
+      const response = await fetch(blobUrl);
+      buffer = await response.arrayBuffer();
+      console.log('[WA Transcriber] Blob fetched:', { byteLength: buffer.byteLength, blobUrl });
+    } catch (err) {
+      console.warn('[WA Transcriber] fetch blob failed:', err);
+      return;
     }
 
-    console.log('[WA Transcriber] Audio decoded:', {
-      durationS: durationS.toFixed(2),
-      samples: float32.length,
-      peak: peak.toFixed(4),
-      rms: rms.toFixed(4),
-    });
+    const hash = await getBufferHash(buffer);
 
-    return { float32, durationS, rms };
-  } catch (err) {
-    console.warn('[WA Transcriber] audio decode failed in content script:', err);
-    return null;
-  }
-}
+    // The same audio can arrive twice under different blob URLs (replay after a
+    // revoke). Don't run it through the pipeline twice concurrently.
+    if (inFlight.has(hash)) {
+      console.log('[WA Transcriber] Already transcribing:', hash.slice(0, 8));
+      return;
+    }
 
-async function handleAudioBlob(blobUrl: string): Promise<void> {
-  const prefs = await chrome.storage.local.get([STORAGE_KEYS.selectedLanguage, STORAGE_KEYS.enableTimestamps]);
-  const lang = prefs[STORAGE_KEYS.selectedLanguage];
-  const returnTimestamps = !!prefs[STORAGE_KEYS.enableTimestamps];
-  if (!lang || lang === 'auto') {
-    console.warn('[WA Transcriber] Cannot transcribe: language not selected.');
-    showLanguagePromptInPanel();
-    return;
-  }
+    const key = transcriptionKey(hash);
+    const cached = await chrome.storage.local.get(key);
+    const entry = cached[key] as CachedTranscription | undefined;
+    if (entry?.text) {
+      console.log('[WA Transcriber] Cache hit:', hash.slice(0, 8));
+      addTranscription(panel, entry.text);
+      return;
+    }
 
-  let buffer: ArrayBuffer;
+    showStatus(S.decodingAudio);
 
-  try {
-    const response = await fetch(blobUrl);
-    buffer = await response.arrayBuffer();
-    console.log('[WA Transcriber] Blob fetched:', { byteLength: buffer.byteLength, blobUrl });
-  } catch (err) {
-    console.warn('[WA Transcriber] fetch blob failed:', err);
-    return;
-  }
+    const decoded = await decodeAudioToFloat32(buffer);
+    if (!decoded) {
+      showStatus(S.decodeError);
+      return;
+    }
 
-  const hash = await getBufferHash(buffer);
+    const { float32, durationS, rms } = decoded;
 
-  const cached = await chrome.storage.local.get(hash);
-  if (cached[hash]) {
-    console.log('[WA Transcriber] Cache hit:', hash.slice(0, 8));
-    addTranscription(panel, cached[hash] as string);
-    return;
-  }
+    if (durationS < 0.5) {
+      console.log('[WA Transcriber] Audio too short, skipping:', durationS.toFixed(2), 's');
+      return;
+    }
 
-  showStatus(S.decodingAudio);
+    const durationLabel = durationS < 60
+      ? `${durationS.toFixed(1)}s`
+      : `${Math.floor(durationS / 60)}m${Math.floor(durationS % 60)}s`;
 
-  const decoded = await decodeAudioToFloat32(buffer);
-  if (!decoded) {
-    showStatus(S.decodeError);
-    return;
-  }
-
-  const { float32, durationS, rms } = decoded;
-
-  if (durationS < 0.5) {
-    console.log('[WA Transcriber] Audio too short, skipping:', durationS.toFixed(2), 's');
-    return;
-  }
-
-  const durationLabel = durationS < 60
-    ? `${durationS.toFixed(1)}s`
-    : `${Math.floor(durationS / 60)}m${Math.floor(durationS % 60)}s`;
-
-  if (rms < 0.001) {
-    console.warn('[WA Transcriber] Audio level very low (RMS:', rms, ') — may produce hallucinations');
-    showStatus(S.audioQuiet(durationLabel));
-  } else {
-    showStatus(S.sendingToWhisper(durationLabel));
-  }
-
-  const pcmBase64 = float32ToBase64(float32);
-  console.log('[WA Transcriber] Sending PCM base64 to SW:', {
-    base64Length: pcmBase64.length,
-    hash: hash.slice(0, 8),
-  });
-
-  // Use a port instead of sendMessage: an open port keeps the service worker
-  // alive for the entire duration of the transcription, preventing the
-  // "message channel closed" error that kills long transcriptions in MV3.
-  stoppedByUser = false;
-  setTranscribing(true);
-  if (panel) {
-    addPendingEntry(panel, hash, S.inQueueBubble(durationLabel));
-  }
-    const { text, elapsedMs } = await new Promise<{ text: string; elapsedMs?: number }>((resolve) => {
-      let settled = false;
-      const settle = (result: { text: string; elapsedMs?: number }) => {
-        if (settled) return;
-        settled = true;
-        setTranscribing(false);
-        try { port.disconnect(); } catch { /* already disconnected */ }
-        resolve(result);
-      };
-
-      const port = chrome.runtime.connect({ name: 'transcriber' });
-
-    port.onMessage.addListener((msg: { type: string; text?: string; elapsedMs?: number }) => {
-      if (msg.type === 'TRANSCRIBE_RESULT') settle({ text: msg.text ?? '', elapsedMs: msg.elapsedMs });
-    });
-
-    port.onDisconnect.addListener(() => {
-      if (!settled) {
-        console.warn('[WA Transcriber] Port disconnected unexpectedly:', chrome.runtime.lastError?.message);
-        settle({ text: '' });
-      }
-    });
-
-    port.postMessage({ type: 'TRANSCRIBE', pcmBase64, hash, returnTimestamps });
-  });
-
-  if (panel) {
-    removePendingEntry(panel, hash);
-  }
-
-  if (text) {
-    stoppedByUser = false;
-    addTranscription(panel, text, elapsedMs);
-  } else if (stoppedByUser) {
-    // Status already shows "Transcription stopped." — don't overwrite with "no text".
-    stoppedByUser = false;
-  } else {
-    showStatus(S.noTextInVoice);
-  }
-}
-
-// ── Extension message listener ─────────────────────────────────────────
-
-chrome.runtime.onMessage.addListener((message: ExtensionMessage) => {
-  if (message.type === 'TOGGLE_PANEL') {
-    togglePanel();
-  } else if (message.type === 'MODEL_DOWNLOAD_PROGRESS') {
-    showStatus(S.downloadingModel(message.progress));
-    notifyDownloadProgress(message.progress);
-  } else if (message.type === 'STATUS_UPDATE') {
-    if (message.hash && panel) {
-      updatePendingEntry(panel, message.hash, message.status);
+    if (rms < 0.001) {
+      console.warn('[WA Transcriber] Audio level very low (RMS:', rms, ') — may produce hallucinations');
+      showStatus(S.audioQuiet(durationLabel));
     } else {
-      showStatus(message.status);
+      showStatus(S.sendingToWhisper(durationLabel));
     }
-  } else if (message.type === 'MODEL_LOADED') {
-    notifyModelLoaded(message.modelId);
-  } else if (message.type === 'MODEL_DELETED') {
-    notifyModelDeleted(message.modelId);
-  } else if (message.type === 'MODEL_LOAD_FAILED') {
-    notifyModelLoadFailed(message.modelId);
-  } else if (message.type === 'TRANSCRIPTION_STOPPED') {
-    stoppedByUser = true;
-    showStatus(S.transcriptionStopped);
+
+    const pcmBase64 = float32ToBase64(float32);
+    console.log('[WA Transcriber] Sending PCM base64 to SW:', {
+      base64Length: pcmBase64.length,
+      hash: hash.slice(0, 8),
+    });
+
+    // Use a port instead of sendMessage: an open port keeps the service worker
+    // alive for the entire duration of the transcription, preventing the
+    // "message channel closed" error that kills long transcriptions in MV3.
+    stoppedHashes.delete(hash);
+    beginTranscription(hash);
+    if (panel) {
+      addPendingEntry(panel, hash, S.inQueueBubble(durationLabel));
+    }
+
+    let text = '';
+    let elapsedMs: number | undefined;
+    try {
+      ({ text, elapsedMs } = await new Promise<{ text: string; elapsedMs?: number }>((resolve) => {
+        let settled = false;
+        const settle = (result: { text: string; elapsedMs?: number }) => {
+          if (settled) return;
+          settled = true;
+          try { port.disconnect(); } catch { /* already disconnected */ }
+          resolve(result);
+        };
+
+        const port = chrome.runtime.connect({ name: 'transcriber' });
+
+        port.onMessage.addListener((msg: { type: string; text?: string; elapsedMs?: number }) => {
+          if (msg.type === 'TRANSCRIBE_RESULT') settle({ text: msg.text ?? '', elapsedMs: msg.elapsedMs });
+        });
+
+        port.onDisconnect.addListener(() => {
+          if (!settled) {
+            console.warn('[WA Transcriber] Port disconnected unexpectedly:', chrome.runtime.lastError?.message);
+            settle({ text: '' });
+          }
+        });
+
+        port.postMessage({ type: 'TRANSCRIBE', pcmBase64, hash, returnTimestamps });
+      }));
+    } finally {
+      endTranscription(hash);
+    }
+
+    if (panel) {
+      removePendingEntry(panel, hash);
+    }
+
+    const wasStopped = stoppedHashes.delete(hash);
+
+    if (text) {
+      addTranscription(panel, text, elapsedMs);
+    } else if (wasStopped) {
+      // Status already shows "Transcription stopped." — don't overwrite with "no text".
+    } else {
+      showStatus(S.noTextInVoice);
+    }
   }
-});
+
+  // ── Extension message listener ─────────────────────────────────────────
+
+  chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
+    if (message.type === 'PING') {
+      // Liveness probe from the service worker: an orphaned copy of this script
+      // has an invalidated context and can never reach this line.
+      sendResponse({ alive: true });
+      return false;
+    } else if (message.type === 'TOGGLE_PANEL') {
+      togglePanel();
+    } else if (message.type === 'MODEL_DOWNLOAD_PROGRESS') {
+      showStatus(S.downloadingModel(message.progress));
+      notifyDownloadProgress(message.progress);
+    } else if (message.type === 'STATUS_UPDATE') {
+      if (message.hash && panel) {
+        updatePendingEntry(panel, message.hash, message.status);
+      } else {
+        showStatus(message.status);
+      }
+    } else if (message.type === 'MODEL_LOADED') {
+      notifyModelLoaded(message.modelId);
+    } else if (message.type === 'MODEL_DELETED') {
+      notifyModelDeleted(message.modelId);
+    } else if (message.type === 'MODEL_LOAD_FAILED') {
+      notifyModelLoadFailed(message.modelId);
+    } else if (message.type === 'TRANSCRIPTION_STOPPED') {
+      // Stop targets whatever the offscreen is working on. Flag every in-flight
+      // hash so the one that comes back empty stays silent, and drop the flags
+      // again as each result is consumed.
+      for (const hash of inFlight) stoppedHashes.add(hash);
+      showStatus(S.transcriptionStopped);
+    }
+    return false;
+  });
+}

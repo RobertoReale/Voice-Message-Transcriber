@@ -63,10 +63,43 @@ export const STORAGE_KEYS = {
   isPaused: 'isPaused',
 } as const;
 
+// ── Transcription cache ────────────────────────────────────────────────
+//
+// Cached transcriptions live in the same chrome.storage.local namespace as the
+// preferences above, keyed by the SHA-256 of the audio. The prefix keeps the
+// two apart so the cache can be pruned without touching the user's settings.
+
+export const TRANSCRIPTION_KEY_PREFIX = 'tx:';
+
+/** Storage key for the cached transcription of a given audio hash. */
+export function transcriptionKey(hash: string): string {
+  return TRANSCRIPTION_KEY_PREFIX + hash;
+}
+
+export function isTranscriptionKey(key: string): boolean {
+  return key.startsWith(TRANSCRIPTION_KEY_PREFIX);
+}
+
+/** Keys written by versions ≤1.1.1, which used the bare hash. */
+export function isLegacyTranscriptionKey(key: string): boolean {
+  return /^[0-9a-f]{64}$/.test(key);
+}
+
+export interface CachedTranscription {
+  text: string;
+  /** Epoch ms of the last write — used to evict the oldest entries first. */
+  ts: number;
+}
+
+/** Upper bound on cached transcriptions; the oldest are evicted past this. */
+export const MAX_CACHED_TRANSCRIPTIONS = 500;
+
 // ── Extension messages (discriminated union) ───────────────────────────
 
 export type ExtensionMessage =
   | { type: 'TOGGLE_PANEL' }
+  /** Liveness probe: only a content script with a valid extension context replies. */
+  | { type: 'PING' }
   | { type: 'TRANSCRIBE'; pcmBase64: string; hash: string; returnTimestamps?: boolean }
   | { type: 'WHISPER_TRANSCRIBE'; pcmBase64: string; model: string; language?: string; returnTimestamps?: boolean }
   | { type: 'WHISPER_PRELOAD'; model: string }

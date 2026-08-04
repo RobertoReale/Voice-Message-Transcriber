@@ -9,13 +9,19 @@
       "DOM"
     ],
     "types": [
-      "chrome"
+      "chrome",
+      "node"
     ],
     "skipLibCheck": true,
-    "rootDir": "src",
-    "outDir": "dist"
+    // The build is done by esbuild + Vite (see build.mjs); tsc only type-checks.
+    "noEmit": true,
+    // Tests import source modules by their .ts path so Node can run them
+    // directly via type stripping, with no build step.
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true
   },
   "include": [
-    "src/**/*.ts"
+    "src/**/*.ts",
+    "test/**/*.ts"
   ]
 }

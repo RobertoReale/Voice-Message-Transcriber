@@ -1,11 +1,31 @@
 import {
+  type CachedTranscription,
   type ExtensionMessage,
   type ModelId,
   DEFAULT_MODEL,
   DEFAULT_LANGUAGE,
   STORAGE_KEYS,
   MODEL_IDS,
+  MAX_CACHED_TRANSCRIPTIONS,
+  isLegacyTranscriptionKey,
+  isTranscriptionKey,
+  transcriptionKey,
 } from '../shared/types';
+
+/** Must stay in sync with the content_scripts matches in manifest.json. */
+const SUPPORTED_TAB_URLS = [
+  'https://web.whatsapp.com/*',
+  'https://web.telegram.org/*',
+  'https://discord.com/*',
+];
+
+/**
+ * Same set as SUPPORTED_TAB_URLS, as a test on a concrete tab URL. The
+ * `activeTab` permission grants scripting access to whatever tab the user
+ * clicked the toolbar icon on, so injection has to be gated explicitly —
+ * otherwise a click on any page would drop the panel into it.
+ */
+const SUPPORTED_URL_RE = /^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|discord\.com)\//;
 
 // ── Cache helpers ─────────────────────────────────────────────────────────
 
@@ -64,18 +84,137 @@ async function deleteModelFromCache(modelId: string): Promise<void> {
   }
 }
 
+// ── Transcription cache ───────────────────────────────────────────────────
+
+/**
+ * Store a transcription and keep the cache bounded. Entries are prefixed so
+ * they can be pruned without touching the user's preferences, which live in the
+ * same chrome.storage.local namespace.
+ */
+async function cacheTranscription(hash: string, text: string): Promise<void> {
+  try {
+    const entry: CachedTranscription = { text, ts: Date.now() };
+    await chrome.storage.local.set({ [transcriptionKey(hash)]: entry });
+
+    // Counting the entries means reading the whole storage area, so amortise it
+    // over several writes rather than paying for it on every transcription.
+    // MAX_CACHED_TRANSCRIPTIONS is a soft cap; overshooting it by a few dozen
+    // short strings costs nothing.
+    if (++writesSincePrune < PRUNE_EVERY_N_WRITES) return;
+    writesSincePrune = 0;
+    await pruneTranscriptionCache();
+  } catch (e) {
+    console.warn('[WA Transcriber] Failed to cache transcription:', e);
+  }
+}
+
+const PRUNE_EVERY_N_WRITES = 25;
+let writesSincePrune = 0;
+
+async function pruneTranscriptionCache(): Promise<void> {
+  const all = await chrome.storage.local.get(null);
+  const keys = Object.keys(all).filter(isTranscriptionKey);
+  if (keys.length <= MAX_CACHED_TRANSCRIPTIONS) return;
+
+  // Oldest first, then drop everything past the cap.
+  keys.sort((a, b) => {
+    const ta = (all[a] as CachedTranscription | undefined)?.ts ?? 0;
+    const tb = (all[b] as CachedTranscription | undefined)?.ts ?? 0;
+    return ta - tb;
+  });
+  const evict = keys.slice(0, keys.length - MAX_CACHED_TRANSCRIPTIONS);
+  await chrome.storage.local.remove(evict);
+  console.log('[WA Transcriber] Evicted', evict.length, 'cached transcriptions');
+}
+
+/**
+ * Versions ≤1.1.1 stored transcriptions under the bare SHA-256 hash, sharing a
+ * namespace with the preference keys. Drop those orphans on update.
+ */
+async function migrateLegacyTranscriptionKeys(): Promise<void> {
+  try {
+    const all = await chrome.storage.local.get(null);
+    const legacy = Object.keys(all).filter(isLegacyTranscriptionKey);
+    if (legacy.length === 0) return;
+    await chrome.storage.local.remove(legacy);
+    console.log('[WA Transcriber] Removed', legacy.length, 'legacy cache entries');
+  } catch (e) {
+    console.warn('[WA Transcriber] Legacy cache migration failed:', e);
+  }
+}
+
+// ── Content script injection ──────────────────────────────────────────────
+
+/**
+ * Make sure a live content script is running in the tab.
+ *
+ * Content scripts declared in the manifest are only injected into pages loaded
+ * *after* the extension is installed or updated, so a tab that was already open
+ * has none and the toolbar icon appears to do nothing. PING is a liveness probe
+ * rather than a presence check: a script orphaned by an update still runs, but
+ * its extension context is invalidated, so it can never reply.
+ */
+async function ensureContentScript(tabId: number): Promise<void> {
+  try {
+    const pong = (await chrome.tabs.sendMessage(tabId, { type: 'PING' })) as
+      | { alive?: boolean }
+      | undefined;
+    if (pong?.alive) return;
+  } catch {
+    // No receiver, or only a dead orphan — fall through and inject.
+  }
+
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['injected.js'],
+      world: 'MAIN',
+    });
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content.js'],
+      world: 'ISOLATED',
+    });
+    console.log('[WA Transcriber] Injected content script into tab', tabId);
+  } catch (e) {
+    console.warn('[WA Transcriber] Could not inject into tab', tabId, e);
+  }
+}
+
+/** Inject into every already-open supported tab (install/update time). */
+async function injectIntoOpenTabs(): Promise<void> {
+  try {
+    const tabs = await chrome.tabs.query({ url: SUPPORTED_TAB_URLS });
+    await Promise.all(tabs.map(tab => (tab.id ? ensureContentScript(tab.id) : undefined)));
+  } catch (e) {
+    console.warn('[WA Transcriber] Injecting into open tabs failed:', e);
+  }
+}
+
 // On fresh install, carry over any model files left in the browser cache
 // from a previous installation so the user doesn't have to re-download.
 chrome.runtime.onInstalled.addListener(({ reason }) => {
-  if (reason === 'install' || reason === 'update') void reconcileModelCache();
+  if (reason === 'install' || reason === 'update') {
+    void reconcileModelCache();
+    void migrateLegacyTranscriptionKeys();
+    // Tabs open at this moment never received the manifest-declared scripts.
+    void injectIntoOpenTabs();
+  }
 });
 
 // Toggle the transcription panel in the active WhatsApp tab when the user
 // clicks the extension icon in the Chrome toolbar.
 chrome.action.onClicked.addListener((tab) => {
-  if (tab.id) {
-    void chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_PANEL' }).catch(() => {});
-  }
+  if (!tab.id || !tab.url || !SUPPORTED_URL_RE.test(tab.url)) return;
+  const tabId = tab.id;
+  void (async () => {
+    await ensureContentScript(tabId);
+    try {
+      await chrome.tabs.sendMessage(tabId, { type: 'TOGGLE_PANEL' });
+    } catch (e) {
+      console.warn('[WA Transcriber] TOGGLE_PANEL not delivered — reload the tab.', e);
+    }
+  })();
 });
 
 let creatingOffscreen: Promise<void> | null = null;
@@ -99,11 +238,7 @@ async function setupOffscreenDocument() {
 
 /** Forward a message to every open tab on a supported platform. */
 async function broadcastToWaTabs(message: ExtensionMessage): Promise<void> {
-  const tabs = await chrome.tabs.query({ url: [
-    '*://web.whatsapp.com/*',
-    '*://web.telegram.org/*',
-    '*://discord.com/*',
-  ] });
+  const tabs = await chrome.tabs.query({ url: SUPPORTED_TAB_URLS });
   for (const tab of tabs) {
     if (tab.id) void chrome.tabs.sendMessage(tab.id, message).catch(() => {});
   }
@@ -185,7 +320,7 @@ chrome.runtime.onConnect.addListener((port) => {
     }
 
     if (message.hash && text) {
-      await chrome.storage.local.set({ [message.hash]: text });
+      await cacheTranscription(message.hash, text);
     }
 
     try {

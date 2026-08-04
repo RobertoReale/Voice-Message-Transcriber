@@ -11,7 +11,8 @@ import { buildSync } from 'esbuild';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { mkdirSync, cpSync, rmSync } from 'fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'fs';
+import { join } from 'path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const outDir = resolve(__dirname, 'dist');
@@ -76,5 +77,37 @@ await build({
     }),
   ],
 });
+
+// ── 4. Drop WASM binaries Vite emitted into dist/assets/ ──────────────────
+//    onnxruntime-web resolves its .wasm via `new URL(..., import.meta.url)`,
+//    which Rollup turns into an emitted asset — a byte-identical second copy of
+//    a file viteStaticCopy already placed in dist/wasm/ (20.6 MB for the jsep
+//    build alone). At runtime ORT only ever loads from wasmPaths, which
+//    src/offscreen/whisper.ts pins to chrome.runtime.getURL('wasm/'), so the
+//    dist/assets/ copies are dead weight in the packaged extension.
+const wasmDir = resolve(outDir, 'wasm');
+const assetsDir = resolve(outDir, 'assets');
+
+/** Basenames shipped in dist/wasm/, minus Rollup's `-HASH` suffix. */
+const shipped = new Set(
+  readdirSync(wasmDir)
+    .filter((f) => f.endsWith('.wasm'))
+    .map((f) => f.replace(/\.wasm$/, ''))
+);
+
+let reclaimed = 0;
+for (const file of existsSync(assetsDir) ? readdirSync(assetsDir, { withFileTypes: true }) : []) {
+  if (!file.isFile() || !file.name.endsWith('.wasm')) continue;
+  // "ort-wasm-simd-threaded.jsep-B0T3yYHD.wasm" → "ort-wasm-simd-threaded.jsep"
+  const base = file.name.replace(/-[A-Za-z0-9_-]{8}\.wasm$/, '');
+  if (!shipped.has(base)) continue;
+  const full = join(assetsDir, file.name);
+  reclaimed += statSync(full).size;
+  rmSync(full);
+  console.log(`[build] removed duplicate ${file.name} (already in wasm/)`);
+}
+if (reclaimed > 0) {
+  console.log(`[build] reclaimed ${(reclaimed / 1024 / 1024).toFixed(1)} MB`);
+}
 
 console.log('[build] ✓ all done');

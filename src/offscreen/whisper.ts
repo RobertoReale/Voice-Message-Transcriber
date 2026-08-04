@@ -1,6 +1,8 @@
 import { pipeline, env } from '@huggingface/transformers';
 import { type ModelId, MODEL_CONFIGS, DEFAULT_MODEL } from '../shared/types';
 import { S } from '../shared/strings';
+import { base64ToFloat32 } from '../shared/pcm';
+import { deduplicateRepetitions, extractText, isNonSpeech } from '../shared/text';
 
 window.addEventListener('unhandledrejection', (event) => {
   console.error('[WA Transcriber] Unhandled Rejection Caught:', event.reason);
@@ -52,6 +54,25 @@ let loadedModelId: ModelId | null = null;
 let loadingPromise: Promise<TranscriberPipeline> | null = null;
 let loadingForModelId: ModelId | null = null;
 
+// ── WebGPU crash tracking ──────────────────────────────────────────────
+//
+// A hard WebGPU crash tears down the offscreen document without running any
+// catch block, so the only way to notice is a marker written before the load
+// and cleared after it. A *count* rather than a flag matters here: the document
+// can also be torn down mid-load for perfectly benign reasons (Chrome reclaiming
+// it, the user closing the last tab), and a single stray marker used to disable
+// WebGPU for that model permanently and silently.
+const WEBGPU_FAILURE_LIMIT = 2;
+
+function webgpuFailKey(modelId: ModelId): string {
+  return `webgpu_fail:${modelId}`;
+}
+
+function webgpuFailCount(modelId: ModelId): number {
+  const raw = Number(localStorage.getItem(webgpuFailKey(modelId)));
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
 async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
   if (transcriber && loadedModelId === modelId) return transcriber;
 
@@ -82,9 +103,12 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
       if ((navigator as any).gpu && config.dtype !== 'q8' && config.webgpu) {
         const adapter = await (navigator as any).gpu.requestAdapter();
         if (adapter) {
-          const crashFlag = localStorage.getItem('webgpu_crash_flag');
-          if (crashFlag === modelId) {
-            console.warn('[WA Transcriber] Skipping WebGPU because it crashed on the last attempt for model:', modelId);
+          const failures = webgpuFailCount(modelId);
+          if (failures >= WEBGPU_FAILURE_LIMIT) {
+            console.warn(
+              `[WA Transcriber] Skipping WebGPU after ${failures} unfinished attempts for model:`,
+              modelId
+            );
           } else {
             useWebGPU = true;
           }
@@ -130,20 +154,23 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
     } as Parameters<typeof pipeline>[2]);
 
     if (useWebGPU) {
-      localStorage.setItem('webgpu_crash_flag', modelId);
+      localStorage.setItem(webgpuFailKey(modelId), String(webgpuFailCount(modelId) + 1));
     }
 
     let result: TranscriberPipeline;
     try {
       result = await createPipeline(deviceType);
       if (useWebGPU) {
-        localStorage.removeItem('webgpu_crash_flag');
+        // Reached the end of the load — whatever happened, it wasn't a crash.
+        localStorage.removeItem(webgpuFailKey(modelId));
       }
     } catch (err) {
       if (deviceType === 'webgpu') {
         console.warn('[WA Transcriber] WebGPU pipeline failed, falling back to WASM', err);
         filesProgress = {};
-        localStorage.removeItem('webgpu_crash_flag');
+        // A caught failure is handled by the fallback below, so it doesn't count
+        // against the crash budget.
+        localStorage.removeItem(webgpuFailKey(modelId));
         result = await createPipeline('wasm');
       } else {
         throw err;
@@ -165,83 +192,6 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
   });
 
   return loadingPromise;
-}
-
-const HALLUCINATION_RE =
-  /^[\s\[\(]*((music|musica|applause|applausi|laughter|risate|silence|silenzio|noise|rumore|sfondo|background)[^\])\w]*)[\s\]\)]*$/i;
-
-function formatTimestamp(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-}
-
-function extractText(result: any, returnTimestamps: boolean): string {
-  if (returnTimestamps && result.chunks) {
-    return result.chunks.map((c: any) => {
-      const start = formatTimestamp(c.timestamp[0] ?? 0);
-      const end = c.timestamp[1] !== null && c.timestamp[1] !== undefined ? formatTimestamp(c.timestamp[1]) : '...';
-      return `[${start} - ${end}] ${c.text.trim()}`;
-    }).join('\n');
-  }
-
-  const raw = Array.isArray(result)
-    ? (result as { text: string }[]).map((r) => r.text).join(' ')
-    : (result as { text: string }).text;
-  return raw.trim();
-}
-
-function base64ToFloat32(base64: string): Float32Array {
-  const binary = atob(base64);
-  const len = binary.length;
-  const uint8 = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    uint8[i] = binary.charCodeAt(i);
-  }
-  return new Float32Array(uint8.buffer);
-}
-
-// Whisper loops always manifest as the SAME phrase repeated CONSECUTIVELY.
-// We detect runs of ≥3 identical adjacent segments and cut there.
-function deduplicateRepetitions(text: string): string {
-  const parts = text.split(/([.!?;]\s+|\s+-\s+)/);
-  if (parts.length < 3) return text;
-
-  const segs: string[] = [];
-  const puncts: string[] = [];
-  for (let i = 0; i < parts.length; i += 2) {
-    if (parts[i].trim().length > 0) {
-      segs.push(parts[i]);
-      puncts.push(parts[i + 1] || '');
-    }
-  }
-
-  if (segs.length < 3) return text;
-
-  let runKey = '';
-  let runCount = 0;
-  let loopStart = -1;
-  for (let i = 0; i < segs.length; i++) {
-    const key = segs[i].toLowerCase().replace(/\s+/g, ' ').trim();
-    if (key === runKey && key.length > 2) {
-      runCount++;
-      if (runCount >= 3) {
-        loopStart = i - (runCount - 1) + 1;
-        break;
-      }
-    } else {
-      runKey = key;
-      runCount = 1;
-    }
-  }
-
-  if (loopStart < 0) return text;
-
-  let result = '';
-  for (let i = 0; i < loopStart; i++) {
-    result += segs[i] + puncts[i];
-  }
-  return result.trim();
 }
 
 function logFloat32Stats(float32: Float32Array): void {
@@ -361,7 +311,7 @@ chrome.runtime.onMessage.addListener(
             : deduplicateRepetitions(extractText(result, false));
           console.log('[WA Transcriber] Extracted text:', JSON.stringify(text));
 
-          if (!text || HALLUCINATION_RE.test(text)) {
+          if (isNonSpeech(text)) {
             console.warn('[WA Transcriber] Hallucination or empty:', JSON.stringify(text));
             void chrome.runtime.sendMessage({
               type: 'STATUS_UPDATE',

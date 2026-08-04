@@ -12,7 +12,7 @@ import {
   removePendingEntry,
 } from './transcriptions';
 import { S } from '../shared/strings';
-import { STORAGE_KEYS } from '../shared/types';
+import { STORAGE_KEYS, isLegacyTranscriptionKey, isTranscriptionKey } from '../shared/types';
 
 let panel: HTMLElement | null = null;
 let settingsInstance: SettingsArea | null = null;
@@ -153,21 +153,14 @@ export function initPanel(): HTMLElement {
     },
     onClearCache: () => {
       void (async () => {
-        const prefs = await chrome.storage.local.get([
-          STORAGE_KEYS.selectedModel,
-          STORAGE_KEYS.selectedLanguage,
-          STORAGE_KEYS.downloadedModels,
-        ]);
-        await chrome.storage.local.clear();
-        const restore: Record<string, unknown> = {};
-        if (prefs[STORAGE_KEYS.selectedModel])
-          restore[STORAGE_KEYS.selectedModel] = prefs[STORAGE_KEYS.selectedModel];
-        if (prefs[STORAGE_KEYS.selectedLanguage])
-          restore[STORAGE_KEYS.selectedLanguage] = prefs[STORAGE_KEYS.selectedLanguage];
-        if (prefs[STORAGE_KEYS.downloadedModels])
-          restore[STORAGE_KEYS.downloadedModels] = prefs[STORAGE_KEYS.downloadedModels];
-        if (Object.keys(restore).length > 0)
-          await chrome.storage.local.set(restore);
+        // Remove only the cached transcriptions. Wiping the whole storage area
+        // and restoring a hand-picked list of keys silently reset every setting
+        // that wasn't on that list (timestamps, silent mode, panel position…).
+        const all = await chrome.storage.local.get(null);
+        const stale = Object.keys(all).filter(
+          (key) => isTranscriptionKey(key) || isLegacyTranscriptionKey(key)
+        );
+        if (stale.length > 0) await chrome.storage.local.remove(stale);
         window.dispatchEvent(new CustomEvent('wa-transcriber:cache-cleared'));
       })().catch(console.error);
     },
