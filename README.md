@@ -45,7 +45,7 @@ Transcription runs locally using [Whisper](https://openai.com/research/whisper) 
 ## Installation
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/whatsapp-web-transcriber.git
+git clone https://github.com/RobertoReale/Voice-Message-Transcriber.git
 cd whatsapp-web-transcriber
 npm install
 npm run build
