@@ -1,6 +1,6 @@
 {
   "name": "whatsapp-web-transcriber",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "description": "Transcribe WhatsApp Web voice messages locally with Whisper — no audio sent to external servers",
   "private": true,
   "type": "module",
