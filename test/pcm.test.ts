@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { base64ToFloat32, float32ToBase64 } from '../src/shared/pcm.ts';
+import { trimToSpeech } from '../src/shared/vad.ts';
 
 test('round-trips an empty buffer', () => {
   const out = base64ToFloat32(float32ToBase64(new Float32Array(0)));
@@ -52,4 +53,27 @@ test('decoding tolerates a byte length that is not a multiple of 4', () => {
   const truncated = Buffer.from([1, 2, 3, 4, 5]).toString('base64');
   const out = base64ToFloat32(truncated);
   assert.equal(out.length, 1);
+});
+
+// The content script's actual path: decode → trim silence → base64 → the
+// offscreen document decodes it back. The trimmed buffer is built by
+// extractRegions rather than coming straight from decodeAudioData, so this
+// checks the encoder is fine with it.
+test('trimmed audio survives the round trip to the offscreen document', () => {
+  const SR = 16000;
+  const samples = new Float32Array(8 * SR);
+  let seed = 5;
+  const rand = () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return (seed / 0x7fffffff) * 2 - 1;
+  };
+  for (let i = 0; i < samples.length; i++) samples[i] = rand() * 0.002;
+  for (let i = 3 * SR; i < 5 * SR; i++) samples[i] = rand() * 0.4;
+
+  const { samples: trimmed, removedS } = trimToSpeech(samples);
+  assert.ok(removedS > 0, 'expected the silence to be trimmed');
+
+  const out = base64ToFloat32(float32ToBase64(trimmed));
+  assert.equal(out.length, trimmed.length);
+  assert.deepEqual(Array.from(out), Array.from(trimmed));
 });

@@ -131,13 +131,16 @@ export function injectStyles(): void {
       margin-bottom: 8px;
     }
 
+    /* Two columns rather than one row: four models side by side in a 340px
+       panel leaves no room for the size/accuracy note under each name. */
     .wa-tr-model-row {
-      display: flex;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 6px;
     }
 
     .wa-tr-model-btn {
-      flex: 1;
+      min-width: 0;
       padding: 7px 8px;
       border-radius: 8px;
       border: 1px solid ${C.border};

@@ -1,4 +1,4 @@
-import { pipeline, env } from '@huggingface/transformers';
+import { pipeline, env, WhisperTextStreamer } from '@huggingface/transformers';
 import { type ModelId, MODEL_CONFIGS, DEFAULT_MODEL } from '../shared/types';
 import { S } from '../shared/strings';
 import { base64ToFloat32 } from '../shared/pcm';
@@ -119,9 +119,15 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
       // speed only (see the `webgpu` flag in MODEL_CONFIGS and
       // docs/webgpu-onnxruntime-fix.md). The crash flag below and the WASM
       // fallback in the catch stay as the safety net.
-      // q8 is still excluded outright: its "Can't perform where op" crash was
-      // never retested, and no configured model uses q8.
-      if ((navigator as any).gpu && config.dtype !== 'q8' && config.webgpu) {
+      //
+      // The one dtype still kept off the GPU is a q8 *decoder*: that is where
+      // the old "Can't perform where op" crash came from (Where appears in the
+      // decoder's attention masking, not in the encoder, which is convolutions
+      // and unmasked self-attention). It was never retested, so the guard stays
+      // — narrowed to the module it was about, which lets Small run its q8
+      // encoder on the GPU alongside its q4 decoder.
+      const decoderOnGpuIsSafe = config.dtype.decoder_model_merged !== 'q8';
+      if ((navigator as any).gpu && config.webgpu && decoderOnGpuIsSafe) {
         const adapter = await (navigator as any).gpu.requestAdapter();
         if (adapter) {
           const failures = webgpuFailCount(modelId);
@@ -201,6 +207,7 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
     if (generation === loadGeneration) {
       transcriber = result;
       loadedModelId = modelId;
+      scheduleWarmUp(result, modelId, deviceType);
     } else {
       console.log('[WA Transcriber] Model load superseded, not installing:', modelId);
     }
@@ -218,6 +225,45 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
   });
 
   return loadingPromise;
+}
+
+// ── Warm-up ────────────────────────────────────────────────────────────
+//
+// The first inference after a load is much slower than the ones that follow:
+// on WebGPU it pays for shader compilation and pipeline creation, on WASM for
+// the first pass through the graph. That cost is unavoidable, but it does not
+// have to be paid by the user's first voice message. Running one throwaway
+// inference right after the load moves it to a moment when nobody is waiting.
+//
+// It is queued on `transcribeChain` rather than run directly: a real
+// transcription may arrive while this is still going, and the pipeline must not
+// be entered twice concurrently.
+const WARM_UP_SAMPLES = 16000; // 1 s at 16 kHz — one feature-extractor window
+
+function scheduleWarmUp(t: TranscriberPipeline, modelId: ModelId, device: string): void {
+  transcribeChain = transcribeChain.then(async () => {
+    // A newer load may have replaced this pipeline while it sat in the queue.
+    if (transcriber !== t) return;
+    try {
+      const startMs = Date.now();
+      await t(new Float32Array(WARM_UP_SAMPLES), {
+        task: 'transcribe',
+        max_new_tokens: 1,
+        num_beams: 1,
+        temperature: 0,
+        return_timestamps: false,
+      } as Parameters<TranscriberPipeline>[1]);
+      console.log(
+        `[WA Transcriber] Warm-up done (${device}):`,
+        modelId,
+        `${Date.now() - startMs}ms`
+      );
+    } catch (err) {
+      // Never fatal: the model is already announced as ready, and the next real
+      // transcription simply pays the cost this was meant to absorb.
+      console.warn('[WA Transcriber] Warm-up failed (harmless):', err);
+    }
+  });
 }
 
 function logFloat32Stats(float32: Float32Array): void {
@@ -242,6 +288,58 @@ function logFloat32Stats(float32: Float32Array): void {
 // Serialize transcriptions: if two voice messages arrive before the first finishes,
 // the second waits in this chain rather than calling the pipeline concurrently.
 let transcribeChain: Promise<unknown> = Promise.resolve();
+
+// ── Live partial results ───────────────────────────────────────────────
+//
+// Whisper decodes token by token, so the text exists long before the pipeline
+// returns. Forwarding it as it appears turns a 40-second wait on a spinner into
+// a transcript that fills itself in. The final text still comes from the
+// pipeline's own result — this only drives the preview.
+//
+// Tokens arrive far faster than the panel can usefully repaint, and each update
+// is a cross-context message, so they are coalesced into one send per interval.
+const PARTIAL_INTERVAL_MS = 150;
+
+function makePartialStreamer(t: TranscriberPipeline, hash: string): WhisperTextStreamer {
+  // Text finalised by an earlier generate() call. With chunk_length_s the
+  // pipeline calls generate() once per audio window, and the streamer is ended
+  // after each; `committed` is what survives across those boundaries. Windows
+  // overlap by the stride, so a preview of a long clip can repeat a word or two
+  // across a seam — the pipeline's own result is the one that gets de-overlapped.
+  let committed = '';
+  let current = '';
+  let lastSentAt = 0;
+  let lastSentText = '';
+
+  const send = (force: boolean): void => {
+    if (stopRequested) return;
+    const now = Date.now();
+    if (!force && now - lastSentAt < PARTIAL_INTERVAL_MS) return;
+    const text = (committed + current).trim();
+    if (!text || text === lastSentText) return;
+    lastSentAt = now;
+    lastSentText = text;
+    // Swallowed rather than left to the global unhandledrejection handler: this
+    // fires several times a second, and a preview that failed to arrive is not
+    // worth a console line — the final result comes back over the port anyway.
+    void chrome.runtime
+      .sendMessage({ type: 'TRANSCRIPTION_PARTIAL', hash, text })
+      .catch(() => {});
+  };
+
+  return new WhisperTextStreamer(t.tokenizer, {
+    skip_prompt: true,
+    callback_function: (text: string) => {
+      current += text;
+      send(false);
+    },
+    on_finalize: () => {
+      committed += current;
+      current = '';
+      send(true);
+    },
+  });
+}
 
 // Set to true by WHISPER_STOP; reset at the start of each new transcription.
 // Allows the pipeline to finish its current forward pass while discarding the result,
@@ -316,6 +414,7 @@ chrome.runtime.onMessage.addListener(
           const result = await t(float32, {
             ...(language ? { language } : {}),
             ...chunkingOptions,
+            ...(message.hash ? { streamer: makePartialStreamer(t, message.hash) } : {}),
             task: 'transcribe',
             return_timestamps: !!message.returnTimestamps,
             condition_on_prev_tokens: false,

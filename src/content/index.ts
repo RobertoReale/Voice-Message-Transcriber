@@ -21,6 +21,7 @@ import {
   type ExtensionMessage,
 } from '../shared/types';
 import { float32ToBase64 } from '../shared/pcm';
+import { trimToSpeech } from '../shared/vad';
 
 // ── Double-injection guard ─────────────────────────────────────────────
 // The manifest injects this script when a page loads; the service worker also
@@ -302,6 +303,26 @@ function main(): void {
       ? `${durationS.toFixed(1)}s`
       : `${Math.floor(durationS / 60)}m${Math.floor(durationS % 60)}s`;
 
+    // Cut the silence before sending. Shorter audio is proportionally faster to
+    // transcribe, and silence is precisely what Whisper hallucinates on — the
+    // "[Musica]" and "Sottotitoli a cura di…" that isNonSpeech has to filter out
+    // downstream. Skipped when timestamps are on: removing audio would shift
+    // every timestamp away from the recording the user is looking at.
+    let pcm = float32;
+    if (!returnTimestamps) {
+      const trimmed = trimToSpeech(float32);
+      if (trimmed.removedS > 0) {
+        console.log(
+          '[WA Transcriber] Trimmed',
+          trimmed.removedS.toFixed(1),
+          's of silence →',
+          (trimmed.samples.length / 16000).toFixed(1),
+          's of speech'
+        );
+        pcm = trimmed.samples;
+      }
+    }
+
     if (rms < 0.001) {
       console.warn('[WA Transcriber] Audio level very low (RMS:', rms, ') — may produce hallucinations');
       showStatus(S.audioQuiet(durationLabel));
@@ -309,7 +330,7 @@ function main(): void {
       showStatus(S.sendingToWhisper(durationLabel));
     }
 
-    const pcmBase64 = float32ToBase64(float32);
+    const pcmBase64 = float32ToBase64(pcm);
     console.log('[WA Transcriber] Sending PCM base64 to SW:', {
       base64Length: pcmBase64.length,
       hash: hash.slice(0, 8),
@@ -389,6 +410,11 @@ function main(): void {
       } else {
         showStatus(message.status);
       }
+    } else if (message.type === 'TRANSCRIPTION_PARTIAL') {
+      // Text decoded so far. It replaces the "in queue" placeholder in the same
+      // pending bubble, which is removed and re-added as a real entry once the
+      // final result arrives.
+      if (panel) updatePendingEntry(panel, message.hash, message.text);
     } else if (message.type === 'MODEL_LOADED') {
       notifyModelLoaded(message.modelId);
     } else if (message.type === 'MODEL_DELETED') {

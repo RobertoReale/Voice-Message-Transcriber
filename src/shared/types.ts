@@ -2,14 +2,39 @@
 
 export type ModelId =
   | 'onnx-community/whisper-tiny'
+  | 'onnx-community/whisper-base'
   | 'onnx-community/whisper-small'
   | 'onnx-community/whisper-large-v3-turbo';
 
+/**
+ * Per-module quantization. Whisper is an encoder-decoder model, and the
+ * transformers.js docs are explicit that it is "extremely sensitive to
+ * quantization settings, especially of the encoder" — hence a dtype per module
+ * rather than one flat setting.
+ *
+ * These are the only two modules transformers.js instantiates for Whisper, so
+ * the pair also determines the download size (see `sizeMb`).
+ */
+export type Dtype = 'fp32' | 'fp16' | 'int8' | 'uint8' | 'q8' | 'q4' | 'q4f16' | 'bnb4';
+
+// A type alias rather than an interface: transformers.js types the option as
+// Record<string, DataType>, and only aliases get TypeScript's implicit index
+// signature.
+export type DtypeSpec = Record<'encoder_model' | 'decoder_model_merged', Dtype>;
+
 export interface ModelConfig {
-  dtype: string;
+  dtype: DtypeSpec;
   label: string;
   badge: string;
-  desc: string;
+  /**
+   * Download size in MB: encoder_model + decoder_model_merged at the dtypes
+   * above, taken from the file listing of the model repo. Kept next to `dtype`
+   * because the two must move together — the previous flat `desc` string had
+   * drifted to less than half the real figure.
+   */
+  sizeMb: number;
+  /** Speed/accuracy note shown after the size in the model button. */
+  note: string;
   /**
    * Whether to run this model on the GPU when WebGPU is available.
    * Measured per model rather than assumed: on a 25.7 s clip, tiny is faster on
@@ -20,31 +45,113 @@ export interface ModelConfig {
   webgpu: boolean;
 }
 
+/**
+ * Dtype policy, applied uniformly below:
+ *
+ *  - The encoder never goes below int8 (`q8`). int8 was the transformers.js v2
+ *    default for Whisper and is well proven; 4-bit is block-wise and far more
+ *    aggressive, and it is the encoder the docs warn about. The one exception is
+ *    large-v3-turbo, whose int8 encoder is 645 MB against 425 MB for q4 — at
+ *    that size the extra 220 MB is not a trade this extension can make by
+ *    default.
+ *  - The decoder is `q4` where the model runs on WebGPU (MatMulNBits is well
+ *    served there) and `q8` on WASM, where int8 kernels are the mature path.
+ *
+ * Note that on the small models 4-bit is *larger* than 8-bit, not smaller:
+ * `MatMulNBits` carries scales and zero-points and leaves the embedding tables
+ * in fp32, which dominate at this scale. Whisper Tiny at q4 was 96 MB; the same
+ * model at q8 is 41 MB.
+ */
 export const MODEL_CONFIGS: Record<ModelId, ModelConfig> = {
   'onnx-community/whisper-tiny': {
-    dtype: 'q4',
+    dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' },
     label: 'Whisper Tiny',
     badge: '🚀',
-    desc: '~40 MB · fastest',
+    sizeMb: 41,
+    note: 'fastest · lowest accuracy',
+    webgpu: false,
+  },
+  'onnx-community/whisper-base': {
+    dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' },
+    label: 'Whisper Base',
+    badge: '🏃',
+    sizeMb: 77,
+    note: 'fast · light',
     webgpu: false,
   },
   'onnx-community/whisper-small': {
-    dtype: 'q4',
+    dtype: { encoder_model: 'q8', decoder_model_merged: 'q4' },
     label: 'Whisper Small',
     badge: '⚡',
-    desc: '~130 MB · fast · recommended',
+    sizeMb: 325,
+    note: 'accurate · recommended',
     webgpu: true,
   },
   'onnx-community/whisper-large-v3-turbo': {
-    dtype: 'q4',
+    dtype: { encoder_model: 'q4', decoder_model_merged: 'q4' },
     label: 'Whisper Large v3 Turbo',
     badge: '🎯',
-    desc: '~800 MB · more accurate',
+    sizeMb: 759,
+    note: 'most accurate · slowest',
     webgpu: true,
   },
 };
 
+/**
+ * The model button caption. Derived rather than stored so it cannot drift away
+ * from `dtype`/`sizeMb` the way the old hand-written `desc` field did.
+ */
+export function modelDesc(config: ModelConfig): string {
+  const size = config.sizeMb >= 1000
+    ? `~${(config.sizeMb / 1000).toFixed(1)} GB`
+    : `~${config.sizeMb} MB`;
+  return `${size} · ${config.note}`;
+}
+
 export const MODEL_IDS = Object.keys(MODEL_CONFIGS) as ModelId[];
+
+/**
+ * How transformers.js turns a dtype into an ONNX filename suffix.
+ * Mirrors DEFAULT_DTYPE_SUFFIX_MAPPING in @huggingface/transformers.
+ */
+const DTYPE_SUFFIX: Record<Dtype, string> = {
+  fp32: '',
+  fp16: '_fp16',
+  int8: '_int8',
+  uint8: '_uint8',
+  q8: '_quantized',
+  q4: '_q4',
+  q4f16: '_q4f16',
+  bnb4: '_bnb4',
+};
+
+/**
+ * The ONNX filenames a model will actually fetch under its current dtype.
+ *
+ * Used to evict the files it *used* to fetch: changing a dtype changes the
+ * filename, so the previous weights stay in the cache forever, taking up as
+ * much space as the model the user thinks they have (Tiny at q4 was 96 MB).
+ * Returning `null` means the dtype is unknown and nothing should be evicted.
+ */
+export function expectedOnnxFiles(config: ModelConfig): string[] | null {
+  const encoder = DTYPE_SUFFIX[config.dtype.encoder_model];
+  const decoder = DTYPE_SUFFIX[config.dtype.decoder_model_merged];
+  if (encoder === undefined || decoder === undefined) return null;
+  return [`encoder_model${encoder}.onnx`, `decoder_model_merged${decoder}.onnx`];
+}
+
+/**
+ * Whether a cached URL is an ONNX weight file for `modelId` that the model no
+ * longer loads. External-data files (`.onnx_data`) follow their `.onnx`.
+ */
+export function isStaleModelFile(url: string, modelId: ModelId): boolean {
+  if (!url.includes(`/${modelId}/`)) return false;
+  const name = url.split('/').pop() ?? '';
+  if (!name.endsWith('.onnx') && !name.endsWith('.onnx_data')) return false;
+  const expected = expectedOnnxFiles(MODEL_CONFIGS[modelId]);
+  if (!expected) return false;
+  return !expected.some((f) => name === f || name === `${f}_data`);
+}
 
 export const DEFAULT_MODEL: ModelId = 'onnx-community/whisper-small';
 export const DEFAULT_LANGUAGE = '';
@@ -110,6 +217,12 @@ export type ExtensionMessage =
   | { type: 'TRANSCRIPTION_STOPPED' }
   | { type: 'MODEL_DOWNLOAD_PROGRESS'; progress: number }
   | { type: 'STATUS_UPDATE'; status: string; hash?: string }
+  /**
+   * Text decoded so far for the transcription identified by `hash`. Emitted
+   * while the model is still generating so the panel can fill in progressively
+   * instead of showing a spinner for the whole clip.
+   */
+  | { type: 'TRANSCRIPTION_PARTIAL'; hash: string; text: string }
   /**
    * Ask the offscreen document to load a model. `modelId` is carried explicitly
    * rather than read back from storage: the panel writes the new selection and

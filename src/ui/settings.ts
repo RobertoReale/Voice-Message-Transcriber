@@ -5,6 +5,7 @@ import {
   DEFAULT_MODEL,
   DEFAULT_LANGUAGE,
   STORAGE_KEYS,
+  modelDesc,
 } from '../shared/types';
 import { S } from '../shared/strings';
 import { isActionable, modelLoadState } from '../shared/model-load-state';
@@ -199,7 +200,7 @@ export function createSettings(callbacks: SettingsCallbacks): SettingsArea {
 
     const descSpan = document.createElement('span');
     descSpan.className = 'wa-tr-model-desc';
-    descSpan.textContent = cfg.desc;
+    descSpan.textContent = modelDesc(cfg);
 
     btn.append(badgeSpan, ' ', nameStrong, descSpan);
 

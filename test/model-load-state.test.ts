@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { isActionable, modelLoadState } from '../src/shared/model-load-state.ts';
 import { MODEL_IDS } from '../src/shared/types.ts';
 
-const [TINY, SMALL, LARGE] = MODEL_IDS;
+const [TINY, , SMALL, LARGE] = MODEL_IDS;
 
 test('a model loaded this session reports ready', () => {
   const state = modelLoadState({

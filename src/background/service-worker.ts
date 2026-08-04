@@ -8,6 +8,7 @@ import {
   MODEL_IDS,
   MAX_CACHED_TRANSCRIPTIONS,
   isLegacyTranscriptionKey,
+  isStaleModelFile,
   isTranscriptionKey,
   transcriptionKey,
 } from '../shared/types';
@@ -38,18 +39,27 @@ async function reconcileModelCache(): Promise<void> {
   try {
     const cache = await caches.open('transformers-cache');
     const keys = await cache.keys();
-    const urls = keys.map(r => r.url);
 
     // Evict cached files for model IDs no longer in the supported list so
-    // stale q4 onnx-community entries can't be loaded by a downlevel build.
-    await Promise.all(
-      keys
-        .filter(req => !MODEL_IDS.some(id => req.url.includes(id)))
-        .map(req => cache.delete(req))
+    // stale q4 onnx-community entries can't be loaded by a downlevel build,
+    // plus weights a still-supported model no longer loads: changing a dtype
+    // changes the filename, so without this the old files sit in the cache for
+    // good — 96 MB for Tiny alone, for a model the user believes is 41 MB.
+    const obsolete = keys.filter(
+      req =>
+        !MODEL_IDS.some(id => req.url.includes(id)) ||
+        MODEL_IDS.some(id => isStaleModelFile(req.url, id))
     );
+    if (obsolete.length > 0) {
+      await Promise.all(obsolete.map(req => cache.delete(req)));
+      console.log('[WA Transcriber] Evicted', obsolete.length, 'obsolete cache entries');
+    }
 
-    // Require at least one ONNX file to be cached — config.json alone (from a
-    // very early interrupted download) is not enough to use the model.
+    // Require at least one ONNX file to *survive* the eviction above — a model
+    // whose only cached weights were the previous dtype has to be re-downloaded,
+    // and reporting it as ready would strand the panel on a model that isn't there.
+    const obsoleteUrls = new Set(obsolete.map(r => r.url));
+    const urls = keys.map(r => r.url).filter(url => !obsoleteUrls.has(url));
     const cached = MODEL_IDS.filter(id => {
       const modelUrls = urls.filter(url => url.includes(id));
       return modelUrls.some(url => url.includes('.onnx'));
@@ -356,8 +366,12 @@ chrome.runtime.onMessage.addListener(
     _sender,
     sendResponse
   ) => {
-    // ── Relay progress / status to WhatsApp tabs ──────────────────────
-    if (message.type === 'MODEL_DOWNLOAD_PROGRESS' || message.type === 'STATUS_UPDATE') {
+    // ── Relay progress / status / partial text to WhatsApp tabs ───────
+    if (
+      message.type === 'MODEL_DOWNLOAD_PROGRESS' ||
+      message.type === 'STATUS_UPDATE' ||
+      message.type === 'TRANSCRIPTION_PARTIAL'
+    ) {
       void broadcastToWaTabs(message);
       return false;
     }
