@@ -73,8 +73,28 @@ function webgpuFailCount(modelId: ModelId): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
+/**
+ * Tell the panel a model is usable. The settings button waits on MODEL_LOADED
+ * to leave its "Loading…" state, so this has to be sent on *every* path that
+ * ends with a usable pipeline — including the one where the model was already
+ * in memory and nothing had to be loaded at all.
+ */
+function announceReady(modelId: ModelId): void {
+  void chrome.runtime.sendMessage({ type: 'MODEL_LOADED', modelId });
+  void chrome.runtime.sendMessage({ type: 'STATUS_UPDATE', status: S.modelReady });
+}
+
+// Bumped on every load. A load that finishes after a newer one started must not
+// install itself as the active pipeline — otherwise switching A → B while A is
+// still downloading leaves whichever finished last in memory, regardless of
+// what the user selected.
+let loadGeneration = 0;
+
 async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
-  if (transcriber && loadedModelId === modelId) return transcriber;
+  if (transcriber && loadedModelId === modelId) {
+    announceReady(modelId);
+    return transcriber;
+  }
 
   // If a load for this exact model is already in flight, piggyback on it.
   if (loadingPromise && loadingForModelId === modelId) return loadingPromise;
@@ -83,6 +103,7 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
   transcriber = null;
   loadedModelId = null;
   loadingForModelId = modelId;
+  const generation = ++loadGeneration;
 
   loadingPromise = (async () => {
     const config = MODEL_CONFIGS[modelId] ?? MODEL_CONFIGS[DEFAULT_MODEL];
@@ -177,13 +198,18 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
       }
     }
 
-    transcriber = result;
-    loadedModelId = modelId;
+    if (generation === loadGeneration) {
+      transcriber = result;
+      loadedModelId = modelId;
+    } else {
+      console.log('[WA Transcriber] Model load superseded, not installing:', modelId);
+    }
 
-    void chrome.runtime.sendMessage({ type: 'MODEL_LOADED', modelId });
-    void chrome.runtime.sendMessage({ type: 'STATUS_UPDATE', status: S.modelReady });
+    // Announce either way: the download did complete, and the panel needs to
+    // stop showing this model as loading.
+    announceReady(modelId);
 
-    return transcriber;
+    return result;
   })().finally(() => {
     if (loadingForModelId === modelId) {
       loadingPromise = null;
@@ -251,6 +277,9 @@ chrome.runtime.onMessage.addListener(
           });
           void chrome.runtime.sendMessage({ type: 'MODEL_LOAD_FAILED', modelId });
         });
+      // Acknowledge synchronously so the service worker can tell "the offscreen
+      // document took the request" from "there was nobody listening yet".
+      sendResponse({ started: true });
       return false;
     }
 

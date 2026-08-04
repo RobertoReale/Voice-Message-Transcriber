@@ -65,6 +65,8 @@ export const S = {
   deleteModel: '🗑 Delete model from device',
   deleteModelTitle: 'Remove downloaded model files from browser cache',
   anotherModelDownloading: '⏳ Another model is downloading…',
+  modelLoadStalled: (label: string) =>
+    `⚠ ${label} stopped responding while loading — click the button to retry`,
 
   // Copy interaction
   clickToCopy: 'Click to copy',

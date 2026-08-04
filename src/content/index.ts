@@ -40,6 +40,30 @@ if (!window.__waTranscriberLoaded) {
 }
 
 function main(): void {
+  // ── Orphan handling ──────────────────────────────────────────────────
+  // When the extension is reloaded or updated, this script keeps running in the
+  // page but loses its extension context: every chrome.* call then throws
+  // "Extension context invalidated". Window listeners are ours to clean up, so
+  // they are registered against this controller and dropped on the first sign
+  // that the context is gone, instead of throwing on every voice message.
+  const listeners = new AbortController();
+  const listenerOpts = { signal: listeners.signal };
+
+  function contextAlive(): boolean {
+    try {
+      return chrome.runtime?.id !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Detach from the page for good. Called once the context is invalidated. */
+  function goDormant(): void {
+    listeners.abort();
+    document.getElementById('wa-transcriber-panel')?.remove();
+    console.log('[WA Transcriber] Extension reloaded — this copy is now dormant.');
+  }
+
   // ── Initialise panel (hidden) — the model loads lazily on first transcription ──
   // An orphaned instance (extension updated while this tab stayed open) may have
   // left its panel in the DOM. Its listeners are dead, so drop the node.
@@ -71,9 +95,10 @@ function main(): void {
   // When the user clears the transcription cache, also wipe the in-memory
   // blob-URL dedup set so replaying the same voice message re-transcribes it.
   window.addEventListener('wa-transcriber:cache-cleared', () => {
+    if (!contextAlive()) return goDormant();
     processedBlobs.clear();
     console.log('[WA Transcriber] Blob dedup cache cleared — next play will re-transcribe');
-  });
+  }, listenerOpts);
 
   // ── Per-transcription state ────────────────────────────────────────────
   // Two voice messages can be in flight at once (the offscreen serialises them,
@@ -131,6 +156,7 @@ function main(): void {
     // Only trust messages this frame posted to itself — i.e. the MAIN-world
     // interceptor. Anything from another window or origin is not ours.
     if (event.source !== window) return;
+    if (!contextAlive()) return goDormant();
     if (event.origin !== window.location.origin) return;
     if (event.data?.source !== 'WA_TRANSCRIBER') return;
     if (event.data?.type !== 'AUDIO_SRC_SET') return;
@@ -160,7 +186,7 @@ function main(): void {
       // Fetch immediately — WhatsApp may revoke the blob URL shortly after assigning it
       void handleAudioBlob(blobUrl).catch(console.error);
     }).catch(console.error);
-  });
+  }, listenerOpts);
 
   // Decode OGG/Opus to 16 kHz mono Float32 PCM here in the content script rather
   // than in the offscreen document. The content script runs in the WhatsApp Web

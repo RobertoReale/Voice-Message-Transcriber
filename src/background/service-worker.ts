@@ -277,6 +277,24 @@ async function sendToOffscreen(
   return { text: '' };
 }
 
+/**
+ * Ask the offscreen document to load a model, retrying while its message
+ * listener is still registering (the race window right after createDocument
+ * resolves). Throws if the request could not be delivered at all.
+ */
+async function sendPreloadToOffscreen(modelId: ModelId): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await chrome.runtime.sendMessage({ type: 'WHISPER_PRELOAD', model: modelId });
+      return;
+    } catch (err) {
+      if (!String(err).includes('Receiving end does not exist') || attempt === 2) throw err;
+      await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
+      await setupOffscreenDocument();
+    }
+  }
+}
+
 // ── Port-based transcription handler ─────────────────────────────────────
 // Using a port (instead of sendMessage) keeps the service worker alive for
 // the entire duration of the transcription. Chrome guarantees the SW is not
@@ -364,17 +382,31 @@ chrome.runtime.onMessage.addListener(
       return false;
     }
 
-    // ── Preload model (triggered by content script on page load) ───────
+    // ── Preload model (triggered by the settings panel) ────────────────
     if (message.type === 'PRELOAD_MODEL') {
       void (async () => {
+        let modelId: ModelId = DEFAULT_MODEL;
         try {
           await setupOffscreenDocument();
-          const res = await chrome.storage.local.get(STORAGE_KEYS.selectedModel);
-          const rawModel = (res[STORAGE_KEYS.selectedModel] as string) || DEFAULT_MODEL;
-          const modelId: ModelId = MODEL_IDS.includes(rawModel as ModelId) ? (rawModel as ModelId) : DEFAULT_MODEL;
-          // Fire-and-forget: offscreen handles progress/ready notifications itself.
-          void chrome.runtime.sendMessage({ type: 'WHISPER_PRELOAD', model: modelId });
-        } catch (_) { /* ignore */ }
+          // Prefer the id the panel sent; it wrote the new selection to storage
+          // in the same tick, so reading it back here could still return the old
+          // model and load the wrong one behind a correct-looking "Loading…".
+          if (message.modelId && MODEL_IDS.includes(message.modelId)) {
+            modelId = message.modelId;
+          } else {
+            const res = await chrome.storage.local.get(STORAGE_KEYS.selectedModel);
+            const rawModel = (res[STORAGE_KEYS.selectedModel] as string) || DEFAULT_MODEL;
+            modelId = MODEL_IDS.includes(rawModel as ModelId) ? (rawModel as ModelId) : DEFAULT_MODEL;
+          }
+          // Delivery must be confirmed: the panel shows "Loading…" until the
+          // offscreen document reports back, so a request that was never
+          // received would leave the button stuck for the rest of the session.
+          // Progress and completion are reported by the offscreen itself.
+          await sendPreloadToOffscreen(modelId);
+        } catch (err) {
+          console.error('[WA Transcriber SW] Preload could not be started:', err);
+          await broadcastToWaTabs({ type: 'MODEL_LOAD_FAILED', modelId });
+        }
         sendResponse(null);
       })();
       return true;

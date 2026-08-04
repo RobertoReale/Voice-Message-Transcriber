@@ -7,6 +7,7 @@ import {
   STORAGE_KEYS,
 } from '../shared/types';
 import { S } from '../shared/strings';
+import { isActionable, modelLoadState } from '../shared/model-load-state';
 
 /** Supported transcription languages shown in the dropdown. */
 const LANGUAGES: ReadonlyArray<{ value: string; label: string }> = [
@@ -86,37 +87,88 @@ export function createSettings(callbacks: SettingsCallbacks): SettingsArea {
   // Populated only when MODEL_LOADED is received in the current session.
   // Prevents stale storage flags from showing "ready" when the browser cache was cleared.
   const sessionReadyModelIds = new Set<string>();
-  // True while any model download is in progress — prevents concurrent downloads
-  // which would cause a race where the slower model overwrites the in-memory transcriber.
-  let isDownloading = false;
+
+  // ── Load state ───────────────────────────────────────────────────
+  // Which model, if any, has a load in flight right now. This used to be a bare
+  // boolean, which could not tell "this model is loading" apart from "a
+  // different one is", and the button was left showing a disabled "Loading…"
+  // for any model that was on disk but not yet in memory — even though nothing
+  // had been asked to load it. Switching between two installed models therefore
+  // hung on "Loading…" forever.
+  let loadingModelId: ModelId | null = null;
+
+  // A load reports back through MODEL_DOWNLOAD_PROGRESS / MODEL_LOADED. If the
+  // offscreen document dies mid-load nothing ever arrives, so the button would
+  // stay disabled for the rest of the session. Give up after a period of total
+  // silence and hand control back to the user.
+  const LOAD_SILENCE_TIMEOUT_MS = 120_000;
+  let loadWatchdog: ReturnType<typeof setTimeout> | null = null;
+
+  function armWatchdog(): void {
+    stopWatchdog();
+    loadWatchdog = setTimeout(() => {
+      loadWatchdog = null;
+      const stalled = loadingModelId;
+      if (!stalled) return;
+      console.warn('[WA Transcriber] Model load timed out:', stalled);
+      loadingModelId = null;
+      downloadProgress.textContent = S.modelLoadStalled(MODEL_CONFIGS[stalled].label);
+      downloadProgress.hidden = false;
+      updateDownloadButton();
+    }, LOAD_SILENCE_TIMEOUT_MS);
+  }
+
+  function stopWatchdog(): void {
+    if (loadWatchdog !== null) {
+      clearTimeout(loadWatchdog);
+      loadWatchdog = null;
+    }
+  }
+
+  function finishLoading(modelId: string): void {
+    if (loadingModelId !== modelId) return;
+    loadingModelId = null;
+    stopWatchdog();
+  }
+
+  /** Ask the offscreen document to load `id` and reflect that in the button. */
+  function beginLoading(id: ModelId): void {
+    loadingModelId = id;
+    armWatchdog();
+    downloadProgress.hidden = true;
+    updateDownloadButton();
+    void chrome.runtime.sendMessage({ type: 'PRELOAD_MODEL', modelId: id }).catch((err) => {
+      console.warn('[WA Transcriber] Preload request failed:', err);
+      finishLoading(id);
+      updateDownloadButton();
+    });
+  }
 
   function updateDownloadButton(): void {
-    const confirmedReady = sessionReadyModelIds.has(currentModelId);
-    const everDownloaded  = downloadedModelIds.has(currentModelId);
+    const state = modelLoadState({ currentModelId, loadingModelId, sessionReady: sessionReadyModelIds });
 
-    if (confirmedReady) {
-      downloadBtn.disabled = true;
-      downloadBtn.textContent = S.modelDownloaded;
-      downloadBtn.classList.add('wa-tr-download-btn--ready');
-    } else if (everDownloaded) {
-      // Model was downloaded before but hasn't confirmed ready yet this session
-      // (e.g. preload in progress, or browser cache was cleared).
-      downloadBtn.disabled = true;
-      downloadBtn.textContent = S.loadingModel(MODEL_CONFIGS[currentModelId].label);
-      downloadBtn.classList.remove('wa-tr-download-btn--ready');
-    } else if (isDownloading) {
-      // A different model is currently downloading — block concurrent downloads
-      // to avoid a race where the slower download overwrites the in-memory model.
-      downloadBtn.disabled = true;
-      downloadBtn.textContent = S.anotherModelDownloading;
-      downloadBtn.classList.remove('wa-tr-download-btn--ready');
-    } else {
-      downloadBtn.disabled = false;
-      downloadBtn.textContent = S.downloadModel;
-      downloadBtn.classList.remove('wa-tr-download-btn--ready');
+    switch (state.kind) {
+      case 'ready':
+        downloadBtn.textContent = S.modelDownloaded;
+        break;
+      case 'loading':
+        downloadBtn.textContent = S.loadingModel(MODEL_CONFIGS[currentModelId].label);
+        break;
+      case 'otherLoading':
+        downloadBtn.textContent = S.anotherModelDownloading;
+        break;
+      case 'idle':
+        // Nothing in flight. Whether or not the files are already on disk, the
+        // button has to be clickable: a disabled "Loading…" with no load behind
+        // it is a dead end. The label covers both cases ("Download / load").
+        downloadBtn.textContent = S.downloadModel;
+        break;
     }
 
-    deleteBtn.hidden = !confirmedReady && !everDownloaded;
+    downloadBtn.disabled = !isActionable(state);
+    downloadBtn.classList.toggle('wa-tr-download-btn--ready', state.kind === 'ready');
+
+    deleteBtn.hidden = state.kind !== 'ready' && !downloadedModelIds.has(currentModelId);
     deleteBtn.disabled = false;
   }
 
@@ -156,11 +208,11 @@ export function createSettings(callbacks: SettingsCallbacks): SettingsArea {
       void chrome.storage.local.set({ [STORAGE_KEYS.selectedModel]: id });
       setActiveModel(id);
       if (switching) settingsNote.hidden = false;
-      if (!downloadedModelIds.has(id) && !sessionReadyModelIds.has(id) && !isDownloading) {
-        isDownloading = true;
-        downloadBtn.disabled = true;
-        downloadBtn.textContent = S.downloadingModel(0);
-        void chrome.runtime.sendMessage({ type: 'PRELOAD_MODEL' }).catch(() => {});
+      // Start the load for every model that isn't already live in this session,
+      // including ones already on disk. Skipping that step was what left the
+      // button waiting on a MODEL_LOADED nobody was going to send.
+      if (!sessionReadyModelIds.has(id) && !loadingModelId) {
+        beginLoading(id);
       }
     });
 
@@ -174,10 +226,7 @@ export function createSettings(callbacks: SettingsCallbacks): SettingsArea {
   downloadBtn.textContent = S.downloadModel;
   downloadBtn.addEventListener('click', () => {
     if (downloadBtn.disabled) return;
-    isDownloading = true;
-    downloadBtn.disabled = true;
-    downloadBtn.textContent = S.downloadingModel(0);
-    void chrome.runtime.sendMessage({ type: 'PRELOAD_MODEL' });
+    beginLoading(currentModelId);
   });
 
   // ── Delete button ────────────────────────────────────────────────
@@ -320,25 +369,31 @@ export function createSettings(callbacks: SettingsCallbacks): SettingsArea {
       langSelect.focus();
     },
     onModelLoaded(modelId: string): void {
-      isDownloading = false;
+      finishLoading(modelId);
       downloadedModelIds.add(modelId);
       sessionReadyModelIds.add(modelId);
       downloadProgress.hidden = true;
-      updateDownloadButton(); // always refresh — isDownloading may unblock other models
+      updateDownloadButton(); // always refresh — this may unblock other models
     },
     onDownloadProgress(pct: number): void {
-      downloadBtn.disabled = true;
-      downloadBtn.textContent = S.downloadingModel(pct);
+      // Progress is proof of life: push the stall timeout back.
+      if (loadingModelId) armWatchdog();
       downloadProgress.textContent = `${pct}%`;
       downloadProgress.hidden = false;
+      // Only relabel the button when the progress belongs to the selected model.
+      if (!loadingModelId || loadingModelId === currentModelId) {
+        downloadBtn.disabled = true;
+        downloadBtn.textContent = S.downloadingModel(pct);
+      }
     },
     onModelDeleted(modelId: string): void {
+      finishLoading(modelId);
       downloadedModelIds.delete(modelId);
       sessionReadyModelIds.delete(modelId);
-      if (modelId === currentModelId) updateDownloadButton();
+      updateDownloadButton();
     },
     onModelLoadFailed(modelId: string): void {
-      isDownloading = false;
+      finishLoading(modelId);
       // Also remove from downloadedModels in case reconciliation added it (e.g. incomplete cache)
       downloadedModelIds.delete(modelId);
       downloadProgress.hidden = true;

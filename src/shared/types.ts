@@ -110,7 +110,12 @@ export type ExtensionMessage =
   | { type: 'TRANSCRIPTION_STOPPED' }
   | { type: 'MODEL_DOWNLOAD_PROGRESS'; progress: number }
   | { type: 'STATUS_UPDATE'; status: string; hash?: string }
-  | { type: 'PRELOAD_MODEL' }
+  /**
+   * Ask the offscreen document to load a model. `modelId` is carried explicitly
+   * rather than read back from storage: the panel writes the new selection and
+   * sends this in the same tick, so a reader could still see the old value.
+   */
+  | { type: 'PRELOAD_MODEL'; modelId?: ModelId }
   /** Sent by offscreen when a model finishes loading (downloaded + in memory). */
   | { type: 'MODEL_LOADED'; modelId: string }
   /** Sent by content script to request model deletion from cache. */
