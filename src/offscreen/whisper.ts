@@ -479,8 +479,9 @@ chrome.runtime.onMessage.addListener(
           logFloat32Stats(float32);
 
           const durationS = float32.length / 16000;
+          const chunked = durationS > 25;
           const chunkingOptions: Record<string, number> =
-            durationS > 25 ? { chunk_length_s: 30, stride_length_s: 5 } : {};
+            chunked ? { chunk_length_s: 30, stride_length_s: 5 } : {};
 
           void chrome.runtime.sendMessage({
             type: 'STATUS_UPDATE',
@@ -494,7 +495,22 @@ chrome.runtime.onMessage.addListener(
             ...chunkingOptions,
             ...(message.hash ? { streamer: makePartialStreamer(t, message.hash) } : {}),
             task: 'transcribe',
-            return_timestamps: !!message.returnTimestamps,
+            // Chunked clips need timestamp tokens from the model even when the
+            // user never asked to see any: transformers.js only trims the ~5 s
+            // overlap between windows precisely when it can see where each
+            // window's speech starts and ends. Without that, `return_timestamps:
+            // false` makes the model emit `<|notimestamps|>` and suppresses those
+            // tokens outright (WhisperTimeStampLogitsProcessor never engages), so
+            // the merge falls back to a blind longest-common-subsequence match
+            // over raw token ids for the whole clip in one shot. That match fails
+            // whenever the two windows transcribe the overlap slightly
+            // differently — which two independent greedy decodes of the same
+            // audio routinely do — and the result is a whole sentence appearing
+            // twice, reworded each time, mid-transcript. `result.text` stays the
+            // clean, unmarked-up string in every case (transformers.js computes
+            // it before deciding whether to attach `.chunks`), so this only
+            // unlocks the precise merge; it changes nothing extractText reads.
+            return_timestamps: chunked ? true : !!message.returnTimestamps,
             num_beams: 1,
             temperature: 0,
             repetition_penalty: 1.1,
