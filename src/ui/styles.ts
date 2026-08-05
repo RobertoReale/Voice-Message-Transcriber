@@ -28,7 +28,13 @@ export function injectStyles(): void {
     #wa-transcriber-panel {
       position: fixed;
       width: 340px;
-      height: 440px;
+      /* Tall enough for the whole settings view — the tallest thing the panel
+         ever shows — to fit without scrolling at default font size. Measured,
+         not guessed: the settings content is ~515px and the header ~47px. */
+      height: 580px;
+      /* ...but never taller than the window, or the bottom of the panel would
+         sit off-screen where it cannot be reached or resized. */
+      max-height: calc(100vh - 32px);
       min-width: 240px;
       min-height: 160px;
       overflow: hidden;
@@ -115,11 +121,19 @@ export function injectStyles(): void {
     }
 
     /* ── Settings area ───────────────────────────────────────────────── */
+    /* The settings view and the transcription list are never shown at the same
+       time — opening one hides the other — so this takes the whole panel body
+       and scrolls inside it. Height alone cannot be relied on: the user can
+       resize the panel down, zoom the page, or run a larger system font, and a
+       clipped settings pane hides controls with no way to reach them. */
     .wa-tr-settings {
       padding: 10px 12px;
       border-bottom: 1px solid ${C.border};
       background-color: ${C.surface};
-      flex-shrink: 0;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
     }
     .wa-tr-settings[hidden] { display: none; }
 
