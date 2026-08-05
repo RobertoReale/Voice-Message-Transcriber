@@ -332,7 +332,9 @@ chrome.runtime.onConnect.addListener((port) => {
     const language =
       (prefs[STORAGE_KEYS.selectedLanguage] as string | undefined) || DEFAULT_LANGUAGE;
 
-    if (!language || language === 'auto') {
+    // 'auto' passes straight through: whisper.ts turns it into a detected
+    // language. Only an empty selection blocks the transcription.
+    if (!language) {
       console.warn('[WA Transcriber SW] Transcription blocked: no language selected.');
       try { port.postMessage({ type: 'TRANSCRIBE_RESULT', text: '' }); } catch {}
       return;

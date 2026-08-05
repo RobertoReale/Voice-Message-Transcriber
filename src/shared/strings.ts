@@ -32,6 +32,10 @@ export const S = {
   modelDownloaded: '✓ Model ready',
   promptSelectLanguage: 'Please select a language to enable transcriptions.',
   selectLanguagePlaceholder: 'Select a language...',
+  autoDetectLanguage: '🌐 Auto-detect',
+  autoDetectNote:
+    'ℹ Whisper guesses the language from the audio. Short or quiet clips are ' +
+    'where it guesses wrong — the language it picked is shown while transcribing.',
   labelExport: '💾 Export transcriptions (.txt)',
   tipExport: 'Download all transcriptions as a text file',
   labelClearCache: '↺ Clear memory (re-transcribe same messages)',
@@ -59,6 +63,11 @@ export const S = {
   transcribingBubble: 'Transcribing...',
   transcribing: (label: string) =>
     `Transcribing with ${label} (this may take a minute)...`,
+  detectingLanguage: 'Detecting language...',
+  transcribingDetected: (label: string, language: string) =>
+    `🌐 ${language} detected — transcribing with ${label} (this may take a minute)...`,
+  languageDetectFailed: (label: string) =>
+    `🌐 Could not detect the language, assuming English — transcribing with ${label}...`,
   noiseOnly: (text: string) =>
     `Whisper detected only noise: "${text}" — try with a clearer voice message`,
   noText: 'No text detected',

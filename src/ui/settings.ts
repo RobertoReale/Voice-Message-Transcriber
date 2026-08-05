@@ -13,6 +13,7 @@ import { isActionable, modelLoadState } from '../shared/model-load-state';
 /** Supported transcription languages shown in the dropdown. */
 const LANGUAGES: ReadonlyArray<{ value: string; label: string }> = [
   { value: '', label: S.selectLanguagePlaceholder },
+  { value: 'auto', label: S.autoDetectLanguage },
   { value: 'italian', label: '🇮🇹 Italiano' },
   { value: 'english', label: '🇬🇧 English' },
   { value: 'spanish', label: '🇪🇸 Español' },
@@ -282,11 +283,19 @@ export function createSettings(callbacks: SettingsCallbacks): SettingsArea {
     langSelect.appendChild(opt);
   }
 
+  // Shown only under "Auto-detect": the guess is silent unless the user is told
+  // it is a guess, and a wrong one reads as a broken transcription.
+  const langNote = document.createElement('div');
+  langNote.className = 'wa-tr-settings-note';
+  langNote.textContent = S.autoDetectNote;
+  langNote.hidden = true;
+
   langSelect.addEventListener('change', () => {
     void chrome.storage.local.set({
       [STORAGE_KEYS.selectedLanguage]: langSelect.value,
     });
     langPromptBanner.hidden = true;
+    langNote.hidden = langSelect.value !== 'auto';
   });
 
   // ── Toggles (Timestamps & Silent Mode) ───────────────────────────
@@ -340,6 +349,7 @@ export function createSettings(callbacks: SettingsCallbacks): SettingsArea {
 
     for (const id of downloaded) downloadedModelIds.add(id);
     langSelect.value = savedLang;
+    langNote.hidden = savedLang !== 'auto';
     timestampsToggle.checked = !!res[STORAGE_KEYS.enableTimestamps];
     blockRepetitionsToggle.checked = !!res[STORAGE_KEYS.blockRepetitions];
     setActiveModel(savedModel); // also calls updateDownloadButton
@@ -350,6 +360,7 @@ export function createSettings(callbacks: SettingsCallbacks): SettingsArea {
     langPromptBanner,
     langLabel,          // language first — required field
     langSelect,
+    langNote,
     modelLabel,         // model second — optional to change
     modelRow,
     settingsNote,

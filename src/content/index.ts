@@ -262,7 +262,9 @@ function main(): void {
     const prefs = await chrome.storage.local.get([STORAGE_KEYS.selectedLanguage, STORAGE_KEYS.enableTimestamps]);
     const lang = prefs[STORAGE_KEYS.selectedLanguage];
     const returnTimestamps = !!prefs[STORAGE_KEYS.enableTimestamps];
-    if (!lang || lang === 'auto') {
+    // 'auto' is a real selection — the offscreen document detects the language
+    // itself. Only an empty value means the user has not chosen anything.
+    if (!lang) {
       console.warn('[WA Transcriber] Cannot transcribe: language not selected.');
       showLanguagePromptInPanel();
       return;

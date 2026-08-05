@@ -1,4 +1,4 @@
-import { pipeline, env, WhisperTextStreamer } from '@huggingface/transformers';
+import { pipeline, env, Tensor, WhisperTextStreamer } from '@huggingface/transformers';
 import {
   type ModelId,
   MODEL_CONFIGS,
@@ -8,6 +8,7 @@ import {
   q8Modules,
 } from '../shared/types';
 import { S } from '../shared/strings';
+import { languageLabel } from '../shared/language';
 import { base64ToFloat32 } from '../shared/pcm';
 import { deduplicateRepetitions, extractText, isNonSpeech } from '../shared/text';
 
@@ -344,6 +345,76 @@ function scheduleWarmUp(t: TranscriberPipeline, modelId: ModelId, device: string
   });
 }
 
+// ── Language auto-detection ────────────────────────────────────────────
+//
+// Leaving `language` unset does *not* make transformers.js auto-detect. Its
+// `_retrieve_init_tokens` still carries a `// TODO: Implement language
+// detection` and, when no language is given, logs "No language specified -
+// defaulting to English (en)" and transcribes as English. So "omit the option"
+// would not be auto-detect, it would be English under another name — an Italian
+// clip coming back as English-sounding nonsense, with nothing on screen to say
+// why.
+//
+// Detection is therefore done here, the way Whisper itself does it: encode the
+// audio, run a single decoder step from `<|startoftranscript|>`, and take the
+// highest-scoring of the model's own `<|xx|>` language tokens. The winning code
+// is then passed to the pipeline as a normal `language`, so every chunk of a
+// long clip decodes in the same language rather than re-guessing per window.
+const DETECT_SAMPLES = 30 * 16000; // the encoder never sees more than 30 s
+
+async function detectLanguage(
+  t: TranscriberPipeline,
+  float32: Float32Array
+): Promise<string | null> {
+  try {
+    const generationConfig = t.model?.generation_config;
+    const langToId = generationConfig?.lang_to_id as Record<string, number> | undefined;
+    const startToken = generationConfig?.decoder_start_token_id;
+    if (!langToId || typeof startToken !== 'number') {
+      console.warn('[WA Transcriber] Model exposes no language tokens — cannot auto-detect.');
+      return null;
+    }
+
+    // A copy rather than a subarray: the feature extractor is free to treat the
+    // buffer it is handed as its own.
+    const window = float32.length > DETECT_SAMPLES ? float32.slice(0, DETECT_SAMPLES) : float32;
+    const { input_features } = await t.processor(window);
+    const outputs = await t.model.forward({
+      input_features,
+      decoder_input_ids: new Tensor('int64', new BigInt64Array([BigInt(startToken)]), [1, 1]),
+    });
+
+    // dims are [1, 1, vocab] — one step, so the scores start at index 0.
+    const logits = outputs.logits.data as Float32Array;
+    let bestToken = '';
+    let bestScore = -Infinity;
+    for (const [token, id] of Object.entries(langToId)) {
+      const score = logits[id];
+      if (score !== undefined && score > bestScore) {
+        bestScore = score;
+        bestToken = token;
+      }
+    }
+    // Read first, release after: this runs once per clip, and the decoder also
+    // hands back a full set of key/value tensors nobody is going to reuse.
+    for (const value of Object.values(outputs)) {
+      try { (value as { dispose?: () => void })?.dispose?.(); } catch { /* already gone */ }
+    }
+
+    const code = /^<\|([a-z]{2,3}(?:-[a-z]+)?)\|>$/i.exec(bestToken)?.[1];
+    if (!code) {
+      console.warn('[WA Transcriber] Unrecognised language token:', bestToken);
+      return null;
+    }
+    console.log('[WA Transcriber] Detected language:', code);
+    return code;
+  } catch (err) {
+    // Never fatal — the caller falls back to English and says so.
+    console.warn('[WA Transcriber] Language detection failed:', err);
+    return null;
+  }
+}
+
 function logFloat32Stats(float32: Float32Array): void {
   let min = Infinity, max = -Infinity, sumSq = 0;
   for (let i = 0; i < float32.length; i++) {
@@ -464,7 +535,9 @@ chrome.runtime.onMessage.addListener(
     const sr = sendResponse;
     const pcmBase64 = message.pcmBase64!;
     const modelId: ModelId = (message.model as ModelId | undefined) ?? DEFAULT_MODEL;
-    const language: string | undefined =
+    // `undefined` here means "auto" — the language is worked out below, never
+    // left unset, because unset means English to transformers.js.
+    const requestedLanguage: string | undefined =
       message.language && message.language !== 'auto' ? message.language : undefined;
 
     transcribeChain = transcribeChain
@@ -483,15 +556,34 @@ chrome.runtime.onMessage.addListener(
           const chunkingOptions: Record<string, number> =
             chunked ? { chunk_length_s: 30, stride_length_s: 5 } : {};
 
+          let language = requestedLanguage;
+          let detected: string | null = null;
+          if (!language) {
+            void chrome.runtime.sendMessage({
+              type: 'STATUS_UPDATE',
+              status: S.detectingLanguage,
+              hash: message.hash,
+            });
+            detected = await detectLanguage(t, float32);
+            // English either way when detection fails — but named explicitly, so
+            // the status line below can admit it was a fallback rather than let
+            // transformers.js pick English in silence.
+            language = detected ?? 'en';
+          }
+
           void chrome.runtime.sendMessage({
             type: 'STATUS_UPDATE',
-            status: S.transcribing(config.label),
+            status: requestedLanguage
+              ? S.transcribing(config.label)
+              : detected
+                ? S.transcribingDetected(config.label, languageLabel(detected))
+                : S.languageDetectFailed(config.label),
             hash: message.hash,
           });
 
           const startMs = Date.now();
           const result = await t(float32, {
-            ...(language ? { language } : {}),
+            language,
             ...chunkingOptions,
             ...(message.hash ? { streamer: makePartialStreamer(t, message.hash) } : {}),
             task: 'transcribe',

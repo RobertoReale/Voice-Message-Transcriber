@@ -50,8 +50,10 @@ export function initPanel(): HTMLElement {
       panel.style.top  = `${topPx}px`;
     }
 
+    // 'auto' counts as a choice — see the detection in offscreen/whisper.ts.
+    // Only an empty selection is "nothing picked yet".
     const savedLang = res[STORAGE_KEYS.selectedLanguage];
-    if (!savedLang || savedLang === 'auto') {
+    if (!savedLang) {
       settingsInstance?.toggle(true);
       settingsInstance?.showLanguagePrompt();
       const contentEl = panel!.querySelector<HTMLElement>('#wa-tr-content');
