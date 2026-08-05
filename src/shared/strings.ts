@@ -26,6 +26,7 @@ export const S = {
   labelModel: 'WHISPER MODEL',
   labelLanguage: 'TRANSCRIPTION LANGUAGE',
   labelTimestamps: 'Show timestamps in transcription',
+  labelBlockRepetitions: 'Prevent repetition loops (may slightly alter wording)',
   settingsNote: 'ℹ The new model will be used from the next transcription',
   downloadModel: '⬇ Download / load selected model',
   modelDownloaded: '✓ Model ready',

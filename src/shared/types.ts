@@ -166,9 +166,24 @@ export const STORAGE_KEYS = {
   /** Last known panel position { left: string, top: string } in CSS px values. */
   panelPosition: 'panelPosition',
   enableTimestamps: 'enableTimestamps',
+  /** Forbid the decoder from repeating an n-gram, so loops cannot form. */
+  blockRepetitions: 'blockRepetitions',
   silentMode: 'silentMode',
   isPaused: 'isPaused',
 } as const;
+
+/**
+ * Size of the n-gram the decoder may not repeat when `blockRepetitions` is on.
+ *
+ * Deliberately generous. Whisper's loops are built from short units — three or
+ * four words is typical — but a unit that repeats also repeats every longer
+ * n-gram that spans it, so a large n still catches them. What a large n avoids
+ * is the false positive: six words recurring verbatim inside a single 30-second
+ * window is a loop, whereas four words can be someone circling back on a
+ * thought. The decoder is only steered away from the exact repeat, and
+ * `deduplicateRepetitions` still cleans up whatever slips through.
+ */
+export const NO_REPEAT_NGRAM_SIZE = 6;
 
 // ── Transcription cache ────────────────────────────────────────────────
 //
@@ -209,7 +224,7 @@ export type ExtensionMessage =
   | { type: 'PING' }
   | { type: 'TRANSCRIBE'; pcmBase64: string; hash: string; returnTimestamps?: boolean }
   /** `hash` identifies the transcription so partial results can be routed back to its bubble. */
-  | { type: 'WHISPER_TRANSCRIBE'; pcmBase64: string; model: string; language?: string; returnTimestamps?: boolean; hash?: string }
+  | { type: 'WHISPER_TRANSCRIBE'; pcmBase64: string; model: string; language?: string; returnTimestamps?: boolean; hash?: string; blockRepetitions?: boolean }
   | { type: 'WHISPER_PRELOAD'; model: string }
   | { type: 'WHISPER_STOP' }
   | { type: 'WHISPER_UNLOAD'; modelId: string }
