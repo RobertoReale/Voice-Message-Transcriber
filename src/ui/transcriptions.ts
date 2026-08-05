@@ -194,14 +194,21 @@ export function clearEntries(container: HTMLElement): void {
 }
 
 /**
- * Collect all visible transcription texts.
+ * Collect all finished transcription texts.
  * Returns an array of non-empty strings (empty array if nothing to copy).
+ *
+ * Pending entries are skipped: their `.wa-tr-text` holds a placeholder ("⏳ In
+ * queue…") or a half-decoded preview, and copying or exporting mid-transcription
+ * used to drop that straight into the clipboard and the .txt as if it were a
+ * result.
  *
  * @param container — the panel root element.
  */
 export function copyAllTexts(container: HTMLElement): string[] {
   const content = getContent(container);
-  return Array.from(content.querySelectorAll<HTMLElement>('.wa-tr-text'))
+  return Array.from(
+    content.querySelectorAll<HTMLElement>('.wa-tr-entry:not(.wa-tr-entry--pending) .wa-tr-text')
+  )
     .map((el) => el.textContent?.trim() ?? '')
     .filter(Boolean);
 }
