@@ -385,7 +385,7 @@ export function createSettings(callbacks: SettingsCallbacks): SettingsArea {
     onDownloadProgress(pct: number): void {
       // Progress is proof of life: push the stall timeout back.
       if (loadingModelId) armWatchdog();
-      downloadProgress.textContent = pct === 100 ? 'Compiling (this may take a minute)...' : `${pct}%`;
+      downloadProgress.textContent = pct === 100 ? S.compilingModel : `${pct}%`;
       downloadProgress.hidden = false;
       // Only relabel the button when the progress belongs to the selected model.
       if (!loadingModelId || loadingModelId === currentModelId) {

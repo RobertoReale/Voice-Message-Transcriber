@@ -40,6 +40,7 @@ export const S = {
   // Content-script status messages
   decodingAudio: 'Decoding audio...',
   decodeError: 'Unable to decode audio (unsupported format?)',
+  audioTooShort: 'Voice message too short to transcribe',
   audioQuiet: (dur: string) =>
     `Audio is very quiet (${dur}) — transcription may be inaccurate`,
   sendingToWhisper: (dur: string) => `Audio ${dur} — sending to Whisper...`,
@@ -47,6 +48,8 @@ export const S = {
   noTextInVoice: 'Voice message contains no speech.',
   transcriptionFailed: 'Transcription failed',
   downloadingModel: (pct: number) => pct === 100 ? 'Initializing Whisper model...' : `Downloading Whisper model: ${pct}%`,
+  /** Shown under the download button once every byte is in and ORT starts compiling. */
+  compilingModel: 'Compiling (this may take a minute)...',
 
   // Whisper offscreen status messages
   loadingModel: (label: string) => `Loading ${label}...`,

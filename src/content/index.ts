@@ -266,6 +266,9 @@ function main(): void {
       return;
     }
 
+    // Must stay ahead of decodeAudioToFloat32: decodeAudioData *detaches* the
+    // ArrayBuffer it is given, so hashing after the decode would digest an empty
+    // buffer — every voice message would share one hash and one cache entry.
     const hash = await getBufferHash(buffer);
 
     // The same audio can arrive twice under different blob URLs (replay after a
@@ -296,6 +299,10 @@ function main(): void {
 
     if (durationS < 0.5) {
       console.log('[WA Transcriber] Audio too short, skipping:', durationS.toFixed(2), 's');
+      // Say so, rather than leaving "Decoding audio…" on screen for good: this
+      // is the one early return past that status line that reports nothing, and
+      // it reads as a transcription that hung.
+      showStatus(S.audioTooShort);
       return;
     }
 
