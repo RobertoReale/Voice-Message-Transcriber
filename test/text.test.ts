@@ -149,3 +149,40 @@ test('deduplicateRepetitions: too few segments to analyse', () => {
   assert.equal(deduplicateRepetitions('Ciao'), 'Ciao');
   assert.equal(deduplicateRepetitions('Ciao. Come va?'), 'Ciao. Come va?');
 });
+
+test('deduplicateRepetitions: collapses a loop that carries no sentence punctuation', () => {
+  const loop = 'prima lezione di '.repeat(100);
+  const text = `Quindi tipo prima lezione di settembre, ${loop}vi era la stessa lezione.`;
+  assert.equal(
+    deduplicateRepetitions(text),
+    'Quindi tipo prima lezione di settembre, prima lezione di vi era la stessa lezione.'
+  );
+});
+
+test('deduplicateRepetitions: speech after a loop survives', () => {
+  const text = 'Uno due tre uno due tre uno due tre uno due tre e poi finalmente altro.';
+  assert.equal(deduplicateRepetitions(text), 'Uno due tre e poi finalmente altro.');
+});
+
+test('deduplicateRepetitions: a single repeated word needs four occurrences', () => {
+  const three = 'Senti bene bene bene adesso.';
+  assert.equal(deduplicateRepetitions(three), three);
+  assert.equal(
+    deduplicateRepetitions('Senti bene bene bene bene adesso.'),
+    'Senti bene adesso.'
+  );
+});
+
+test('deduplicateRepetitions: finds the shortest repeating unit', () => {
+  // The run is also a valid repeat of the 6-word "ecco qua ecco qua ecco qua";
+  // collapsing on that would leave a stray duplicate behind.
+  assert.equal(
+    deduplicateRepetitions('Allora ecco qua ecco qua ecco qua ecco qua ecco qua fine.'),
+    'Allora ecco qua fine.'
+  );
+});
+
+test('deduplicateRepetitions: line breaks in untouched text are preserved', () => {
+  const text = '[00:00 - 00:05] Ciao a tutti.\n[00:05 - 00:09] Come state?';
+  assert.equal(deduplicateRepetitions(text), text);
+});
