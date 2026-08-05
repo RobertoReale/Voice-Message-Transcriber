@@ -110,46 +110,102 @@ export function extractText(result: any, returnTimestamps: boolean): string {
 }
 
 // ── Loop removal ───────────────────────────────────────────────────────
+//
+// Greedy decoding sometimes drops Whisper into a loop: the same phrase repeated
+// until the window runs out. This used to be detected between sentences, by
+// splitting on [.!?;] and looking for identical adjacent segments — which misses
+// the common case, because a loop emits no sentence punctuation at all. It looks
+// like this (illustrative, not a real transcript):
+//
+//   "...il modulo tre di il modulo tre di il modulo tre di [×100] e adesso
+//    passiamo al punto successivo."
+//
+// The whole loop lives inside one sentence-level segment, so the old scan saw a
+// single unique segment and passed it through untouched. Matching on *words*
+// finds it. The unit is whatever phrase actually repeats, discovered per run
+// rather than assumed, since it can be a single word or a whole clause.
+//
+// Note this collapses the run in place instead of truncating the transcript at
+// it. A loop can happen in the middle of a long recording, and the minutes of
+// speech that follow it are perfectly good — truncating would cost the user far
+// more than the loop did.
 
-// Whisper loops always manifest as the SAME phrase repeated CONSECUTIVELY.
-// We detect runs of ≥3 identical adjacent segments and cut there.
+/** Longest phrase, in words, that a loop is searched for. */
+const MAX_LOOP_WORDS = 12;
+
+/** A single word must repeat more before it counts: "no, no, no" is real speech. */
+const MIN_REPEATS_SINGLE_WORD = 4;
+const MIN_REPEATS_PHRASE = 3;
+
+/** Letters and digits only, so "mille." and "MILLE" compare equal. */
+function loopKey(word: string): string {
+  return word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
 export function deduplicateRepetitions(text: string): string {
-  const parts = text.split(/([.!?;]\s+|\s+-\s+)/);
-  if (parts.length < 3) return text;
-
-  const segs: string[] = [];
-  const puncts: string[] = [];
-  for (let i = 0; i < parts.length; i += 2) {
-    if (parts[i].trim().length > 0) {
-      segs.push(parts[i]);
-      puncts.push(parts[i + 1] || '');
-    }
+  // Words plus the whitespace that follows each, so the text can be rebuilt
+  // exactly from any subset of them — including its original line breaks.
+  const words: string[] = [];
+  const gaps: string[] = [];
+  for (const m of text.matchAll(/(\S+)(\s*)/g)) {
+    words.push(m[1]);
+    gaps.push(m[2]);
   }
+  if (words.length < 2) return text;
 
-  if (segs.length < 3) return text;
+  const keys = words.map(loopKey);
+  const kept: number[] = [];
+  let collapsedAny = false;
 
-  let runKey = '';
-  let runCount = 0;
-  let loopStart = -1;
-  for (let i = 0; i < segs.length; i++) {
-    const key = segs[i].toLowerCase().replace(/\s+/g, ' ').trim();
-    if (key === runKey && key.length > 2) {
-      runCount++;
-      if (runCount >= 3) {
-        loopStart = i - (runCount - 1) + 1;
-        break;
+  let i = 0;
+  while (i < words.length) {
+    let collapsed = false;
+    const maxPhrase = Math.min(MAX_LOOP_WORDS, words.length - i);
+
+    // Shortest repeating unit first: a 3-word loop must be found as a 3-word
+    // unit, not as a 6- or 9-word multiple of itself.
+    for (let phrase = 1; phrase <= maxPhrase; phrase++) {
+      // Guard against verbal tics — "ah. ah. ah. ah." is not a decoding loop.
+      let unitChars = 0;
+      for (let k = 0; k < phrase; k++) unitChars += keys[i + k].length;
+      if (unitChars <= 2) continue;
+
+      let repeats = 1;
+      for (;;) {
+        const next = i + repeats * phrase;
+        if (next + phrase > words.length) break;
+        let same = true;
+        for (let k = 0; k < phrase; k++) {
+          if (keys[next + k] !== keys[i + k]) { same = false; break; }
+        }
+        if (!same) break;
+        repeats++;
       }
-    } else {
-      runKey = key;
-      runCount = 1;
+
+      if (repeats < (phrase === 1 ? MIN_REPEATS_SINGLE_WORD : MIN_REPEATS_PHRASE)) continue;
+
+      // Keep the first occurrence — it is usually the one the speaker said —
+      // and drop the rest of the run.
+      for (let k = 0; k < phrase; k++) kept.push(i + k);
+      i += repeats * phrase;
+      collapsedAny = true;
+      collapsed = true;
+      break;
     }
+
+    if (!collapsed) kept.push(i++);
   }
 
-  if (loopStart < 0) return text;
+  // Nothing looped: hand back the original string rather than a rebuilt copy.
+  if (!collapsedAny) return text;
 
   let result = '';
-  for (let i = 0; i < loopStart; i++) {
-    result += segs[i] + puncts[i];
+  for (let n = 0; n < kept.length; n++) {
+    const idx = kept[n];
+    result += words[idx];
+    // The gap after a word that ends a dropped run is the one that preceded the
+    // run, which is exactly the separator the next surviving word needs.
+    if (n < kept.length - 1) result += gaps[idx] || ' ';
   }
   return result.trim();
 }
