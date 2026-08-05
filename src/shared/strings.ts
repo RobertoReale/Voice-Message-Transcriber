@@ -45,7 +45,7 @@ export const S = {
   modelNotReady: 'Model not ready — open settings to download it first',
   noTextInVoice: 'Voice message contains no speech.',
   transcriptionFailed: 'Transcription failed',
-  downloadingModel: (pct: number) => `Downloading Whisper model: ${pct}%`,
+  downloadingModel: (pct: number) => pct === 100 ? 'Initializing Whisper model...' : `Downloading Whisper model: ${pct}%`,
 
   // Whisper offscreen status messages
   loadingModel: (label: string) => `Loading ${label}...`,
