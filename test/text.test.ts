@@ -151,11 +151,11 @@ test('deduplicateRepetitions: too few segments to analyse', () => {
 });
 
 test('deduplicateRepetitions: collapses a loop that carries no sentence punctuation', () => {
-  const loop = 'prima lezione di '.repeat(100);
-  const text = `Quindi tipo prima lezione di settembre, ${loop}vi era la stessa lezione.`;
+  const loop = 'il modulo tre di '.repeat(100);
+  const text = `Allora il modulo tre di ottobre, ${loop}e adesso passiamo al punto successivo.`;
   assert.equal(
     deduplicateRepetitions(text),
-    'Quindi tipo prima lezione di settembre, prima lezione di vi era la stessa lezione.'
+    'Allora il modulo tre di ottobre, il modulo tre di e adesso passiamo al punto successivo.'
   );
 });
 

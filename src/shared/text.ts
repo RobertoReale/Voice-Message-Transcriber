@@ -114,11 +114,11 @@ export function extractText(result: any, returnTimestamps: boolean): string {
 // Greedy decoding sometimes drops Whisper into a loop: the same phrase repeated
 // until the window runs out. This used to be detected between sentences, by
 // splitting on [.!?;] and looking for identical adjacent segments — which misses
-// the common case, because a loop emits no sentence punctuation at all. A real
-// example, from a 22-minute voice message:
+// the common case, because a loop emits no sentence punctuation at all. It looks
+// like this (illustrative, not a real transcript):
 //
-//   "...prima lezione di settembre, prima lezione di prima lezione di prima
-//    lezione di [×100] vi era la stessa lezione, che palle, allora provo..."
+//   "...il modulo tre di il modulo tre di il modulo tre di [×100] e adesso
+//    passiamo al punto successivo."
 //
 // The whole loop lives inside one sentence-level segment, so the old scan saw a
 // single unique segment and passed it through untouched. Matching on *words*
@@ -126,8 +126,9 @@ export function extractText(result: any, returnTimestamps: boolean): string {
 // rather than assumed, since it can be a single word or a whole clause.
 //
 // Note this collapses the run in place instead of truncating the transcript at
-// it. The example above is exactly why: a loop can happen in the middle of the
-// audio, and the minutes of speech that follow it are perfectly good.
+// it. A loop can happen in the middle of a long recording, and the minutes of
+// speech that follow it are perfectly good — truncating would cost the user far
+// more than the loop did.
 
 /** Longest phrase, in words, that a loop is searched for. */
 const MAX_LOOP_WORDS = 12;
@@ -161,8 +162,8 @@ export function deduplicateRepetitions(text: string): string {
     let collapsed = false;
     const maxPhrase = Math.min(MAX_LOOP_WORDS, words.length - i);
 
-    // Shortest repeating unit first: "prima lezione di" ×100 should be found as
-    // a 3-word unit, not as a 6- or 9-word multiple of itself.
+    // Shortest repeating unit first: a 3-word loop must be found as a 3-word
+    // unit, not as a 6- or 9-word multiple of itself.
     for (let phrase = 1; phrase <= maxPhrase; phrase++) {
       // Guard against verbal tics — "ah. ah. ah. ah." is not a decoding loop.
       let unitChars = 0;
