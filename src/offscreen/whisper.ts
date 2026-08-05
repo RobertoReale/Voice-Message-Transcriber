@@ -64,13 +64,36 @@ let loadingForModelId: ModelId | null = null;
 // WebGPU for that model permanently and silently.
 const WEBGPU_FAILURE_LIMIT = 2;
 
+// The count is scoped to the extension version, because reaching the limit is
+// otherwise permanent: at the limit WebGPU is never attempted again, and only an
+// attempt can clear the count. Failures caused by a bug the user has since
+// updated past would keep the GPU switched off forever, silently — which is
+// exactly what the missing-WASM build did, since a load that cannot find any
+// backend also cannot reach the line that clears the marker. A version bump is
+// the one signal available here that the cause may be gone.
 function webgpuFailKey(modelId: ModelId): string {
   return `webgpu_fail:${modelId}`;
 }
 
 function webgpuFailCount(modelId: ModelId): number {
-  const raw = Number(localStorage.getItem(webgpuFailKey(modelId)));
-  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  const raw = localStorage.getItem(webgpuFailKey(modelId));
+  if (!raw) return 0;
+  try {
+    const { n, v } = JSON.parse(raw) as { n?: unknown; v?: unknown };
+    if (v !== chrome.runtime.getManifest().version) return 0;
+    return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    // The older format was a bare number with no version attached. Every count
+    // written in it predates this fix, so it is discarded rather than migrated.
+    return 0;
+  }
+}
+
+function recordWebgpuAttempt(modelId: ModelId): void {
+  localStorage.setItem(
+    webgpuFailKey(modelId),
+    JSON.stringify({ n: webgpuFailCount(modelId) + 1, v: chrome.runtime.getManifest().version })
+  );
 }
 
 /**
@@ -181,7 +204,7 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
     } as Parameters<typeof pipeline>[2]);
 
     if (useWebGPU) {
-      localStorage.setItem(webgpuFailKey(modelId), String(webgpuFailCount(modelId) + 1));
+      recordWebgpuAttempt(modelId);
     }
 
     let result: TranscriberPipeline;
@@ -248,6 +271,11 @@ function scheduleWarmUp(t: TranscriberPipeline, modelId: ModelId, device: string
       const startMs = Date.now();
       await t(new Float32Array(WARM_UP_SAMPLES), {
         task: 'transcribe',
+        // Any language will do for one token on a buffer of silence, but naming
+        // one keeps transformers.js from logging "No language specified —
+        // defaulting to English", which surfaces on chrome://extensions as an
+        // error and reads like a real transcription lost the user's setting.
+        language: 'en',
         max_new_tokens: 1,
         num_beams: 1,
         temperature: 0,
