@@ -106,8 +106,20 @@ function main(): void {
   // so the second waits a long time). State is therefore keyed by audio hash
   // rather than held in module-level booleans, which the two would clobber.
 
-  /** Hashes currently being transcribed. */
+  /** Hashes currently being transcribed (queued or actively running). */
   const inFlight = new Set<string>();
+  /**
+   * Hashes the offscreen document has actually started work on — i.e. it sent a
+   * hash-scoped STATUS_UPDATE, which only happens once a hash reaches the front
+   * of its transcribeChain. Distinct from `inFlight`: a second voice message
+   * played while the first is still transcribing is `inFlight` from the moment
+   * it's queued, but stopRequested in whisper.ts only discards the one actually
+   * running. Without this distinction, Stop marked every queued hash as
+   * stopped, so a queued message that later turned out to have no speech had
+   * its "no text detected" status silently swallowed by the `wasStopped` branch
+   * below instead of shown.
+   */
+  const startedHashes = new Set<string>();
   /** Hashes whose result must be discarded because the user pressed Stop. */
   const stoppedHashes = new Set<string>();
 
@@ -118,6 +130,7 @@ function main(): void {
 
   function endTranscription(hash: string): void {
     inFlight.delete(hash);
+    startedHashes.delete(hash);
     if (inFlight.size === 0) setTranscribing(false);
   }
 
@@ -413,6 +426,9 @@ function main(): void {
       notifyDownloadProgress(message.progress);
     } else if (message.type === 'STATUS_UPDATE') {
       if (message.hash && panel) {
+        // The offscreen only sends a hash-scoped status once this hash reaches
+        // the front of the queue and generation actually begins.
+        startedHashes.add(message.hash);
         updatePendingEntry(panel, message.hash, message.status);
       } else {
         showStatus(message.status);
@@ -429,10 +445,13 @@ function main(): void {
     } else if (message.type === 'MODEL_LOAD_FAILED') {
       notifyModelLoadFailed(message.modelId);
     } else if (message.type === 'TRANSCRIPTION_STOPPED') {
-      // Stop targets whatever the offscreen is working on. Flag every in-flight
-      // hash so the one that comes back empty stays silent, and drop the flags
-      // again as each result is consumed.
-      for (const hash of inFlight) stoppedHashes.add(hash);
+      // Stop discards only whichever hash the offscreen is actually running —
+      // see stopRequested in whisper.ts. Flagging every *queued* hash too, not
+      // just the started one, used to make a message waiting behind it look
+      // stopped even though it goes on to transcribe normally; if that one
+      // turned out to have no speech, its real "no text detected" status was
+      // then swallowed by the wasStopped branch below instead of shown.
+      for (const hash of startedHashes) stoppedHashes.add(hash);
       showStatus(S.transcriptionStopped);
     }
     return false;
