@@ -36,11 +36,17 @@ export interface ModelConfig {
   /** Speed/accuracy note shown after the size in the model button. */
   note: string;
   /**
-   * Whether to run this model on the GPU when WebGPU is available.
+   * Whether this model is worth running on the GPU when WebGPU is available.
    * Measured per model rather than assumed: on a 25.7 s clip, tiny is faster on
    * WASM on both an Intel Iris Xe and a discrete GPU (1.7 s vs 2.4 s at steady
    * state), because the dispatch overhead outweighs the compute at that size.
    * Small and large-v3-turbo are 1.5x and 2.8x faster on WebGPU.
+   *
+   * A speed preference, not the final word: whisper.ts overrides it to WASM for
+   * any model with a q8 module, which on WebGPU returns gibberish rather than
+   * speech. Small carries `true` here because the timing above is real and the
+   * flag should keep saying so — but with a q8 encoder it will run on WASM
+   * regardless, and the GPU only becomes reachable if that dtype changes.
    */
   webgpu: boolean;
 }
@@ -96,6 +102,32 @@ export const MODEL_CONFIGS: Record<ModelId, ModelConfig> = {
     webgpu: true,
   },
 };
+
+/**
+ * The modules `config` quantizes to int8, by name. Empty for a model that uses
+ * none.
+ */
+export function q8Modules(config: ModelConfig): string[] {
+  return Object.entries(config.dtype)
+    .filter(([, dtype]) => dtype === 'q8')
+    .map(([module]) => module);
+}
+
+/**
+ * Whether `config` may run on the GPU at all.
+ *
+ * The `webgpu` flag is a speed preference; this is the correctness gate over it.
+ * q8 has never been measured on the ONNX Runtime Web WebGPU backend, and running
+ * it there unmeasured does not fail loudly — it returns gibberish, because the
+ * encoder emits meaningless hidden states (see docs/webgpu-onnxruntime-fix.md).
+ *
+ * Every module counts. The damage came from reading "q8 is excluded" as a claim
+ * about the decoder, which put Small's q8 encoder on the GPU in a configuration
+ * that had never been run on any backend.
+ */
+export function mayUseWebGpu(config: ModelConfig): boolean {
+  return config.webgpu && q8Modules(config).length === 0;
+}
 
 /**
  * The model button caption. Derived rather than stored so it cannot drift away

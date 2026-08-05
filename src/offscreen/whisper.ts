@@ -1,5 +1,12 @@
 import { pipeline, env, WhisperTextStreamer } from '@huggingface/transformers';
-import { type ModelId, MODEL_CONFIGS, DEFAULT_MODEL, NO_REPEAT_NGRAM_SIZE } from '../shared/types';
+import {
+  type ModelId,
+  MODEL_CONFIGS,
+  DEFAULT_MODEL,
+  NO_REPEAT_NGRAM_SIZE,
+  mayUseWebGpu,
+  q8Modules,
+} from '../shared/types';
 import { S } from '../shared/strings';
 import { base64ToFloat32 } from '../shared/pcm';
 import { deduplicateRepetitions, extractText, isNonSpeech } from '../shared/text';
@@ -166,14 +173,34 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
       // docs/webgpu-onnxruntime-fix.md). The crash flag below and the WASM
       // fallback in the catch stay as the safety net.
       //
-      // The one dtype still kept off the GPU is a q8 *decoder*: that is where
-      // the old "Can't perform where op" crash came from (Where appears in the
-      // decoder's attention masking, not in the encoder, which is convolutions
-      // and unmasked self-attention). It was never retested, so the guard stays
-      // — narrowed to the module it was about, which lets Small run its q8
-      // encoder on the GPU alongside its q4 decoder.
-      const decoderOnGpuIsSafe = config.dtype.decoder_model_merged !== 'q8';
-      if ((navigator as any).gpu && config.webgpu && decoderOnGpuIsSafe) {
+      // q8 is kept off the GPU, and "q8" has to be read per module rather than
+      // per model. This check used to look only at decoder_model_merged, on the
+      // theory that the exclusion was about the old "Can't perform where op"
+      // crash, which is decoder-shaped (Where appears in the decoder's attention
+      // masking, not in the encoder). That reasoning was about a *crash*; the q8
+      // exclusion is about *output*, and it rests on q8 never having been
+      // measured at all — the 2026-08-04 bench ran whisper-small flat at q4, and
+      // the doc could still say "no model configured here uses q8" because the
+      // per-module dtypes did not exist yet.
+      //
+      // Narrowing it to the decoder therefore put Small's q8 encoder on the GPU
+      // in a configuration nobody had ever run, and it does not crash — it
+      // returns gibberish. The encoder produces meaningless hidden states and
+      // the decoder wanders the vocabulary, emitting fragments of languages that
+      // were never spoken, or no valid token at all ("token_ids must be a
+      // non-empty array of integers"). transformers.js warns that Whisper is
+      // "extremely sensitive to quantization settings, especially of the
+      // encoder"; this is what that warning looks like when it is ignored.
+      // The predicate itself lives beside MODEL_CONFIGS, where the dtypes it
+      // judges are declared, and is covered by test/model-config.test.ts.
+      const blockedModules = q8Modules(config);
+      if (config.webgpu && blockedModules.length > 0) {
+        console.log(
+          '[WA Transcriber] Staying on WASM — q8 is unverified on WebGPU:',
+          blockedModules.join(', ')
+        );
+      }
+      if ((navigator as any).gpu && mayUseWebGpu(config)) {
         const adapter = await (navigator as any).gpu.requestAdapter();
         if (adapter) {
           const failures = webgpuFailCount(modelId);

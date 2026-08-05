@@ -118,6 +118,32 @@ there if it ever comes back.
 reported failure was a `Can't perform where op` crash rather than wrong output, and
 no model configured here uses q8, so there is nothing to measure against.
 
+> **Correction, 2026-08-05.** The sentence above stopped being true the day
+> per-module dtypes landed. `whisper-tiny` and `whisper-base` went to q8 on both
+> modules, and `whisper-small` to a **q8 encoder** with a q4 decoder — while the
+> WebGPU guard was simultaneously narrowed to check only the decoder, on the
+> theory that the exclusion was about the `Can't perform where op` crash and that
+> crash is decoder-shaped. Everything above measured whisper-small **flat at q4**;
+> the q8-encoder configuration was never benchmarked, on any backend.
+>
+> It reached users, and it does not crash — it returns gibberish. On the 2026-07-20
+> test clip, Italian forced, whisper-small on WebGPU produced
+> `T T T... X t I ( NT/ P," D Se..., Ton-.` and, on a second run, failed with
+> `token_ids must be a non-empty array of integers`. The encoder returns
+> meaningless hidden states; the decoder then wanders the vocabulary or emits
+> nothing at all.
+>
+> The guard now excludes q8 in **any** module, which is what "q8 is excluded"
+> always meant. Consequence: whisper-small runs on WASM, and the 1.5x WebGPU
+> speed-up in the table above is currently unreachable for it. Getting it back
+> means measuring a q4 encoder for accuracy, not relaxing the guard again.
+>
+> Worth noting how this stayed invisible: the same release carried a
+> `chrome.runtime.getManifest()` call into the offscreen document, where that
+> function does not exist. It threw before any WebGPU load could start, so the
+> narrowed guard never actually selected the GPU until the TypeError was fixed.
+> Two bugs in one commit, the first hiding the second.
+
 The existing safety net is unchanged: `webgpu_crash_flag` in `localStorage` skips
 WebGPU for a model that crashed on the previous attempt, and the `catch` around
 pipeline creation falls back to WASM.

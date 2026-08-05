@@ -7,7 +7,9 @@ import {
   MODEL_IDS,
   expectedOnnxFiles,
   isStaleModelFile,
+  mayUseWebGpu,
   modelDesc,
+  q8Modules,
   type ModelId,
 } from '../src/shared/types.ts';
 
@@ -55,6 +57,36 @@ test('4-bit decoders are only used where the model runs on the GPU', () => {
     if (cfg.dtype.decoder_model_merged !== 'q4') continue;
     assert.equal(cfg.webgpu, true, `${id} pairs a q4 decoder with a WASM-only model`);
   }
+});
+
+// ── WebGPU eligibility ─────────────────────────────────────────────────
+//
+// q8 on the ONNX Runtime Web WebGPU backend has never been measured, and it does
+// not fail loudly when it is wrong — whisper-small shipped with a q8 encoder on
+// the GPU and returned gibberish. See docs/webgpu-onnxruntime-fix.md.
+
+test('no model reaches the GPU with a module at an unmeasured dtype', () => {
+  for (const id of MODEL_IDS) {
+    const cfg = MODEL_CONFIGS[id];
+    if (!mayUseWebGpu(cfg)) continue;
+    assert.deepEqual(q8Modules(cfg), [], `${id} would run q8 modules on the GPU`);
+  }
+});
+
+test('a q8 module blocks the GPU whichever module it is', () => {
+  const base = MODEL_CONFIGS['onnx-community/whisper-large-v3-turbo'];
+  assert.equal(mayUseWebGpu(base), true, 'the all-q4 model is the control');
+
+  for (const module of ['encoder_model', 'decoder_model_merged'] as const) {
+    const cfg = { ...base, dtype: { ...base.dtype, [module]: 'q8' as const } };
+    assert.equal(mayUseWebGpu(cfg), false, `a q8 ${module} was allowed on the GPU`);
+    assert.deepEqual(q8Modules(cfg), [module]);
+  }
+});
+
+test('the speed preference still wins when nothing is quantized to int8', () => {
+  const cfg = { ...MODEL_CONFIGS['onnx-community/whisper-large-v3-turbo'], webgpu: false };
+  assert.equal(mayUseWebGpu(cfg), false, 'webgpu:false must remain decisive');
 });
 
 // ── Labels ─────────────────────────────────────────────────────────────
