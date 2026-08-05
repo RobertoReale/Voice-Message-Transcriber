@@ -208,7 +208,8 @@ export type ExtensionMessage =
   /** Liveness probe: only a content script with a valid extension context replies. */
   | { type: 'PING' }
   | { type: 'TRANSCRIBE'; pcmBase64: string; hash: string; returnTimestamps?: boolean }
-  | { type: 'WHISPER_TRANSCRIBE'; pcmBase64: string; model: string; language?: string; returnTimestamps?: boolean }
+  /** `hash` identifies the transcription so partial results can be routed back to its bubble. */
+  | { type: 'WHISPER_TRANSCRIBE'; pcmBase64: string; model: string; language?: string; returnTimestamps?: boolean; hash?: string }
   | { type: 'WHISPER_PRELOAD'; model: string }
   | { type: 'WHISPER_STOP' }
   | { type: 'WHISPER_UNLOAD'; modelId: string }

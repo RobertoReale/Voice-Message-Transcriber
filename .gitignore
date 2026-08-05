@@ -3,3 +3,7 @@ dist/
 *.local
 .env
 .env.*
+
+# Voice messages kept locally to reproduce transcription bugs. Real recordings
+# of real people — they must never reach the remote.
+audio/
