@@ -259,7 +259,8 @@ async function sendToOffscreen(
   modelId: ModelId,
   language: string,
   returnTimestamps?: boolean,
-  hash?: string
+  hash?: string,
+  blockRepetitions?: boolean
 ): Promise<{ text: string; elapsedMs?: number }> {
   // Retry a few times in case the offscreen document's listener isn't
   // registered yet (race window right after createDocument resolves).
@@ -272,6 +273,7 @@ async function sendToOffscreen(
         language,
         returnTimestamps,
         hash,
+        blockRepetitions,
       })) as { text?: string; elapsedMs?: number } | undefined;
       return { text: response?.text ?? '', elapsedMs: response?.elapsedMs };
     } catch (err) {
@@ -322,7 +324,9 @@ chrome.runtime.onConnect.addListener((port) => {
     const prefs = await chrome.storage.local.get([
       STORAGE_KEYS.selectedModel,
       STORAGE_KEYS.selectedLanguage,
+      STORAGE_KEYS.blockRepetitions,
     ]);
+    const blockRepetitions = !!prefs[STORAGE_KEYS.blockRepetitions];
     const rawModel = (prefs[STORAGE_KEYS.selectedModel] as string | undefined) || DEFAULT_MODEL;
     const modelId: ModelId = MODEL_IDS.includes(rawModel as ModelId) ? (rawModel as ModelId) : DEFAULT_MODEL;
     const language =
@@ -337,7 +341,7 @@ chrome.runtime.onConnect.addListener((port) => {
     let text = '';
     let elapsedMs: number | undefined;
     try {
-      ({ text, elapsedMs } = await sendToOffscreen(message.pcmBase64!, modelId, language, message.returnTimestamps, message.hash));
+      ({ text, elapsedMs } = await sendToOffscreen(message.pcmBase64!, modelId, language, message.returnTimestamps, message.hash, blockRepetitions));
       console.log('[WA Transcriber SW] Offscreen response:', JSON.stringify(text), elapsedMs ? `(${elapsedMs}ms)` : '');
     } catch (err) {
       if (String(err).includes('message channel closed')) {

@@ -1,5 +1,5 @@
 import { pipeline, env, WhisperTextStreamer } from '@huggingface/transformers';
-import { type ModelId, MODEL_CONFIGS, DEFAULT_MODEL } from '../shared/types';
+import { type ModelId, MODEL_CONFIGS, DEFAULT_MODEL, NO_REPEAT_NGRAM_SIZE } from '../shared/types';
 import { S } from '../shared/strings';
 import { base64ToFloat32 } from '../shared/pcm';
 import { deduplicateRepetitions, extractText, isNonSpeech } from '../shared/text';
@@ -376,7 +376,7 @@ let stopRequested = false;
 
 chrome.runtime.onMessage.addListener(
   (
-    message: { type: string; pcmBase64?: string; model?: string; language?: string; modelId?: string; returnTimestamps?: boolean; hash?: string },
+    message: { type: string; pcmBase64?: string; model?: string; language?: string; modelId?: string; returnTimestamps?: boolean; hash?: string; blockRepetitions?: boolean },
     _sender,
     sendResponse
   ) => {
@@ -445,12 +445,13 @@ chrome.runtime.onMessage.addListener(
             ...(message.hash ? { streamer: makePartialStreamer(t, message.hash) } : {}),
             task: 'transcribe',
             return_timestamps: !!message.returnTimestamps,
-            condition_on_prev_tokens: false,
             num_beams: 1,
             temperature: 0,
             repetition_penalty: 1.1,
-            compression_ratio_threshold: 2.4,
-            no_speech_threshold: 0.5,
+            // Off unless the user asks for it: forbidding an n-gram steers the
+            // decoder away from the words it judged most likely, so a
+            // transcript that never looped can come back slightly reworded.
+            ...(message.blockRepetitions ? { no_repeat_ngram_size: NO_REPEAT_NGRAM_SIZE } : {}),
           } as Parameters<TranscriberPipeline>[1]);
 
           const elapsedMs = Date.now() - startMs;
