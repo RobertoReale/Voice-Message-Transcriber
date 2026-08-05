@@ -11,11 +11,28 @@ import { buildSync } from 'esbuild';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'fs';
 import { join } from 'path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const outDir = resolve(__dirname, 'dist');
+
+// ── 0. Build-time constants ────────────────────────────────────────────────
+//    The extension version has to be readable from the offscreen document,
+//    whose `chrome.runtime` exposes only the messaging surface — no
+//    getManifest(). Substituting it here is the one way to have it in every
+//    context, and it comes from the manifest that actually ships.
+const readJson = (p) => JSON.parse(readFileSync(resolve(__dirname, p), 'utf8'));
+const manifest = readJson('public/manifest.json');
+const pkg = readJson('package.json');
+if (manifest.version !== pkg.version) {
+  console.error(
+    `[build] ✗ version mismatch: manifest.json ${manifest.version} vs package.json ${pkg.version}`
+  );
+  process.exit(1);
+}
+const define = { __EXT_VERSION__: JSON.stringify(manifest.version) };
+console.log(`[build] version ${manifest.version}`);
 
 // ── 1. Clean dist ──────────────────────────────────────────────────────────
 rmSync(outDir, { recursive: true, force: true });
@@ -37,6 +54,7 @@ for (const { in: entry, out: outFile } of iifeBundles) {
     bundle: true,
     format: 'iife',
     target: 'es2022',
+    define,
     // .wasm files are runtime-loaded via chrome.runtime.getURL; exclude them.
     external: ['*.wasm'],
     platform: 'browser',
@@ -48,6 +66,7 @@ for (const { in: entry, out: outFile } of iifeBundles) {
 // ── 3. Bundle background + offscreen as ES modules via Vite ───────────────
 await build({
   publicDir: 'public',
+  define,
   build: {
     outDir: 'dist',
     emptyOutDir: false,        // keep injected.js + content.js from step 2
@@ -111,6 +130,34 @@ if (missing.length > 0) {
   process.exit(1);
 }
 console.log(`[build] ✓ ${REQUIRED_WASM.length} ORT backend files present in dist/wasm/`);
+
+// ── 4b. Verify offscreen.js only touches APIs an offscreen document has ───
+//    The `chrome` object inside an offscreen document carries the messaging
+//    surface and nothing else — no getManifest, no storage, no tabs. Anything
+//    beyond the list below is not a missing permission, it is a TypeError at
+//    the call site, and it surfaces only when a user tries to transcribe:
+//    chrome.runtime.getManifest() shipped this way and broke every
+//    transcription on a WebGPU-eligible model. Read the value through the
+//    service worker, or bake it in via the `define` map above.
+const OFFSCREEN_CHROME_API = new Set([
+  'chrome.runtime.sendMessage',
+  'chrome.runtime.onMessage',
+  'chrome.runtime.connect',
+  'chrome.runtime.onConnect',
+  'chrome.runtime.getURL',
+  'chrome.runtime.id',
+  'chrome.runtime.lastError',
+]);
+const offscreenApis = new Set(
+  readFileSync(join(outDir, 'offscreen.js'), 'utf8').match(/chrome\.[A-Za-z_$]+\.[A-Za-z_$]+/g) ?? []
+);
+const forbidden = [...offscreenApis].filter((api) => !OFFSCREEN_CHROME_API.has(api));
+if (forbidden.length > 0) {
+  console.error(`[build] ✗ offscreen.js calls APIs an offscreen document lacks: ${forbidden.join(', ')}`);
+  console.error('[build]   Each one is a TypeError the moment it runs.');
+  process.exit(1);
+}
+console.log(`[build] ✓ offscreen.js stays within the offscreen chrome API (${offscreenApis.size} used)`);
 
 /** Basenames shipped in dist/wasm/, minus Rollup's `-HASH` suffix. */
 const shipped = new Set(

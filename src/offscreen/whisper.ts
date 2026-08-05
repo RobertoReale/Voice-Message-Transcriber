@@ -71,29 +71,52 @@ const WEBGPU_FAILURE_LIMIT = 2;
 // exactly what the missing-WASM build did, since a load that cannot find any
 // backend also cannot reach the line that clears the marker. A version bump is
 // the one signal available here that the cause may be gone.
+//
+// The version is a build-time constant rather than chrome.runtime.getManifest():
+// the `chrome.runtime` an offscreen document sees carries only the messaging
+// surface, so getManifest is not a function there, and calling it threw a
+// TypeError out of recordWebgpuAttempt that aborted the first WebGPU-eligible
+// transcription outright. See the `define` map in build.mjs.
+const EXTENSION_VERSION = __EXT_VERSION__;
+
 function webgpuFailKey(modelId: ModelId): string {
   return `webgpu_fail:${modelId}`;
 }
 
+// Bookkeeping, not a step of the load: nothing here may take a transcription
+// down with it. The getManifest TypeError above did exactly that from inside
+// recordWebgpuAttempt, and localStorage can throw on its own too (blocked by
+// policy, quota exhausted). A miss costs at most one wrong device choice.
 function webgpuFailCount(modelId: ModelId): number {
-  const raw = localStorage.getItem(webgpuFailKey(modelId));
-  if (!raw) return 0;
   try {
+    const raw = localStorage.getItem(webgpuFailKey(modelId));
+    if (!raw) return 0;
     const { n, v } = JSON.parse(raw) as { n?: unknown; v?: unknown };
-    if (v !== chrome.runtime.getManifest().version) return 0;
+    if (v !== EXTENSION_VERSION) return 0;
     return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
   } catch {
-    // The older format was a bare number with no version attached. Every count
-    // written in it predates this fix, so it is discarded rather than migrated.
+    // Either localStorage is unavailable, or the value is in the older format —
+    // a bare number with no version attached. Every count written in that format
+    // predates this fix, so it is discarded rather than migrated.
     return 0;
   }
 }
 
 function recordWebgpuAttempt(modelId: ModelId): void {
-  localStorage.setItem(
-    webgpuFailKey(modelId),
-    JSON.stringify({ n: webgpuFailCount(modelId) + 1, v: chrome.runtime.getManifest().version })
-  );
+  try {
+    localStorage.setItem(
+      webgpuFailKey(modelId),
+      JSON.stringify({ n: webgpuFailCount(modelId) + 1, v: EXTENSION_VERSION })
+    );
+  } catch (e) {
+    console.warn('[WA Transcriber] Could not record WebGPU attempt:', e);
+  }
+}
+
+function clearWebgpuMarker(modelId: ModelId): void {
+  try {
+    localStorage.removeItem(webgpuFailKey(modelId));
+  } catch { /* see recordWebgpuAttempt — never fatal */ }
 }
 
 /**
@@ -212,7 +235,7 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
       result = await createPipeline(deviceType);
       if (useWebGPU) {
         // Reached the end of the load — whatever happened, it wasn't a crash.
-        localStorage.removeItem(webgpuFailKey(modelId));
+        clearWebgpuMarker(modelId);
       }
     } catch (err) {
       if (deviceType === 'webgpu') {
@@ -220,7 +243,7 @@ async function getTranscriber(modelId: ModelId): Promise<TranscriberPipeline> {
         filesProgress = {};
         // A caught failure is handled by the fallback below, so it doesn't count
         // against the crash budget.
-        localStorage.removeItem(webgpuFailKey(modelId));
+        clearWebgpuMarker(modelId);
         result = await createPipeline('wasm');
       } else {
         throw err;
