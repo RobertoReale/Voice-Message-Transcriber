@@ -72,6 +72,12 @@ await build({
         {
           src: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{mjs,wasm,jsep.mjs,jsep.wasm}',
           dest: 'wasm',
+          // vite-plugin-static-copy ≥2 always mirrors the matched path under
+          // `dest` — without this the files land in
+          // dist/wasm/node_modules/onnxruntime-web/dist/, ORT's fetch of
+          // wasm/ort-wasm-simd-threaded.jsep.mjs 404s, and *both* backends die
+          // with "no available backend found". Step 5 below guards the regression.
+          rename: { stripBase: true },
         },
       ],
     }),
@@ -87,6 +93,24 @@ await build({
 //    dist/assets/ copies are dead weight in the packaged extension.
 const wasmDir = resolve(outDir, 'wasm');
 const assetsDir = resolve(outDir, 'assets');
+
+// ── 4a. Verify the ORT backend actually landed where ORT looks for it ─────
+//    whisper.ts pins wasmPaths to chrome.runtime.getURL('wasm/'), so these four
+//    files must sit *flat* in dist/wasm/. A miss here is invisible until a user
+//    tries to transcribe, so fail the build instead.
+const REQUIRED_WASM = [
+  'ort-wasm-simd-threaded.mjs',
+  'ort-wasm-simd-threaded.wasm',
+  'ort-wasm-simd-threaded.jsep.mjs',
+  'ort-wasm-simd-threaded.jsep.wasm',
+];
+const missing = REQUIRED_WASM.filter((f) => !existsSync(join(wasmDir, f)));
+if (missing.length > 0) {
+  console.error(`[build] ✗ missing from dist/wasm/: ${missing.join(', ')}`);
+  console.error('[build]   ORT would fail with "no available backend found" at runtime.');
+  process.exit(1);
+}
+console.log(`[build] ✓ ${REQUIRED_WASM.length} ORT backend files present in dist/wasm/`);
 
 /** Basenames shipped in dist/wasm/, minus Rollup's `-HASH` suffix. */
 const shipped = new Set(
