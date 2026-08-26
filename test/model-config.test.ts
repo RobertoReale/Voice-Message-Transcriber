@@ -105,10 +105,13 @@ test('models are listed smallest first', () => {
   assert.deepEqual(sizes, [...sizes].sort((a, b) => a - b));
 });
 
-test('the default model exists and is not the largest', () => {
+// The default is the largest model on purpose (see DEFAULT_MODEL), so size is
+// not the property to assert on. What must hold is that it can reach the GPU:
+// a ~759 MB model that quietly falls back to WASM for every user is the one
+// configuration that would make this default indefensible.
+test('the default model exists and may run on the GPU', () => {
   assert.ok(MODEL_IDS.includes(DEFAULT_MODEL));
-  const largest = Math.max(...MODEL_IDS.map((id) => MODEL_CONFIGS[id].sizeMb));
-  assert.notEqual(MODEL_CONFIGS[DEFAULT_MODEL].sizeMb, largest);
+  assert.equal(mayUseWebGpu(MODEL_CONFIGS[DEFAULT_MODEL]), true);
 });
 
 // ── Stale-weight eviction ──────────────────────────────────────────────

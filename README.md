@@ -21,7 +21,7 @@ Transcription runs locally using [Whisper](https://openai.com/research/whisper) 
 - **100% local** — no API key, no server, no audio sent anywhere
 - **On-demand** — only active while the floating panel is open; dormant otherwise
 - **Cached** — the same audio is never transcribed twice (SHA-256 hash stored in `chrome.storage.local`)
-- **Four Whisper models** — Tiny (~41 MB), Base (~77 MB), Small (~325 MB, recommended), Large v3 Turbo (~759 MB)
+- **Four Whisper models** — Tiny (~41 MB), Base (~77 MB), Small (~325 MB), Large v3 Turbo (~759 MB, **default**)
 - **Live transcript** — text appears as the model decodes it, not once the whole clip is done
 - **Silence trimming** — non-speech is cut before inference: faster, and fewer hallucinations
 - **14 languages** — select your language once in settings
@@ -65,7 +65,7 @@ Then load the extension in Chrome:
 
 1. Open any supported platform
 2. Click the extension icon (top-right of Chrome) to open the transcription panel
-3. **First run**: open ⚙ Settings, select your language, then choose a model — it downloads automatically (~325 MB for the recommended Whisper Small, ~77 MB for Base if you are on a metered connection)
+3. **First run**: open ⚙ Settings, select your language, then choose a model — it downloads automatically (~759 MB for the default Whisper Large v3 Turbo, or ~325 MB for Small / ~77 MB for Base if you are on a metered connection)
 4. Keep the panel open and play any voice message — the transcription appears in the panel
 5. Click any entry to copy it to the clipboard
 
@@ -141,8 +141,8 @@ Models are fetched from Hugging Face via transformers.js and stored in the brows
 |---|---|---|---|---|---|
 | `onnx-community/whisper-tiny` | q8 | q8 | ~41 MB | WASM | fastest · lowest accuracy |
 | `onnx-community/whisper-base` | q8 | q8 | ~77 MB | WASM | fast · light |
-| `onnx-community/whisper-small` | q8 | q4 | ~325 MB | WebGPU | default · **recommended** |
-| `onnx-community/whisper-large-v3-turbo` | q4 | q4 | ~759 MB | WebGPU | most accurate · slowest |
+| `onnx-community/whisper-small` | q8 | q4 | ~325 MB | WASM | accurate · lighter download |
+| `onnx-community/whisper-large-v3-turbo` | q4 | q4 | ~759 MB | WebGPU | most accurate · **default** |
 
 Sizes are `encoder_model` + `decoder_model_merged` at the dtypes above — the only two ONNX files transformers.js loads for Whisper — and are derived in code from `sizeMb` so the panel can never quote a figure the build does not actually download.
 
@@ -150,7 +150,9 @@ Sizes are `encoder_model` + `decoder_model_merged` at the dtypes above — the o
 
 Note that on the small models 4-bit is *larger* than 8-bit: `MatMulNBits` carries scales and zero-points and leaves the embedding tables in fp32, which dominate at that scale. Versions ≤1.2.1 used a flat `q4` and shipped Whisper Tiny as 96 MB behind a "~40 MB" label; the same model at q8 really is 41 MB.
 
-Small and Large v3 Turbo run on the GPU through WebGPU, with automatic fallback to WASM if the adapter is unavailable or the GPU pipeline throws. Tiny and Base stay on WASM: they are genuinely faster there, because at that model size the GPU dispatch overhead costs more than the compute it saves. WASM inference uses up to 4 threads when `SharedArrayBuffer` is available.
+**Large v3 Turbo is the default.** The smaller models are kept for metered connections and low-end machines, but on real voice messages Turbo is the only one that transcribes reliably enough to be worth reading — which is also why it is the one the panel opens on. It is not the slow option it sounds like, either: it is the only model here whose whole graph runs on the GPU, where it measured 2.8x faster than WASM. The cost is the ~759 MB first download, paid once and cached forever.
+
+Large v3 Turbo runs on the GPU through WebGPU, with automatic fallback to WASM if the adapter is unavailable or the GPU pipeline throws. Tiny and Base stay on WASM: they are genuinely faster there, because at that model size the GPU dispatch overhead costs more than the compute it saves. Small is measurably faster on WebGPU (1.5x) but carries a q8 encoder, and q8 on the WebGPU backend returns gibberish rather than speech — so it runs on WASM until that dtype changes. WASM inference uses up to 4 threads when `SharedArrayBuffer` is available.
 
 WebGPU used to be disabled for all q4 models, because ONNX Runtime's WebGPU backend returned `[Music]` instead of speech on them. Re-measured on 2026-08-04 against the pinned dependency stack, which has not changed since the first commit: output is **character-identical** to WASM on all three models, on real voice messages, and WebGPU is 1.5x faster on Small and 2.8x on Large v3 Turbo. The failure does not reproduce on any ONNX Runtime version from 1.21.0-dev (Oct 2024) to 1.26.0-dev, nor on Chrome 135 through 150 — see [docs/webgpu-onnxruntime-fix.md](docs/webgpu-onnxruntime-fix.md) for the method, the numbers and what was ruled out. A q8 *decoder* stays off the GPU: that is where the old untested "Can't perform where op" crash came from, `Where` being part of the decoder's attention masking rather than anything in the encoder.
 

@@ -90,7 +90,7 @@ export const MODEL_CONFIGS: Record<ModelId, ModelConfig> = {
     label: 'Whisper Small',
     badge: '⚡',
     sizeMb: 325,
-    note: 'accurate · recommended',
+    note: 'accurate · lighter download',
     webgpu: true,
   },
   'onnx-community/whisper-large-v3-turbo': {
@@ -98,7 +98,7 @@ export const MODEL_CONFIGS: Record<ModelId, ModelConfig> = {
     label: 'Whisper Large v3 Turbo',
     badge: '🎯',
     sizeMb: 759,
-    note: 'most accurate · slowest',
+    note: 'most accurate · default',
     webgpu: true,
   },
 };
@@ -185,7 +185,19 @@ export function isStaleModelFile(url: string, modelId: ModelId): boolean {
   return !expected.some((f) => name === f || name === `${f}_data`);
 }
 
-export const DEFAULT_MODEL: ModelId = 'onnx-community/whisper-small';
+/**
+ * The largest model, deliberately.
+ *
+ * The smaller three are kept for metered connections and low-end machines, but
+ * they are not what this extension should hand a first-time user: on real voice
+ * messages, Large v3 Turbo is the only one that transcribes reliably enough to
+ * be worth reading. It is also the fastest of the accurate options, because it
+ * is the one model here that runs its whole graph on the GPU (q4 encoder *and*
+ * decoder), where it measured 2.8x faster than WASM.
+ *
+ * The cost is the ~759 MB first download, paid once and cached.
+ */
+export const DEFAULT_MODEL: ModelId = 'onnx-community/whisper-large-v3-turbo';
 export const DEFAULT_LANGUAGE = '';
 
 // ── Storage keys (avoids magic strings) ────────────────────────────────
